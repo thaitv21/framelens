@@ -17,6 +17,7 @@ use crate::{
     measure,
     model::{Document, NodeIdx},
     render::{Rendered, Renderer, Request, TileKind},
+    spacing::{self, Spacing},
 };
 
 const MIN_ZOOM: f32 = 0.01;
@@ -25,6 +26,9 @@ const MAX_ZOOM: f32 = 256.0;
 const BASE_MAX_PX: f32 = 1024.0;
 /// Wait this long after the last pan/zoom before rendering a sharp tile.
 const SETTLE_SECS: f64 = 0.12;
+/// Relative scale difference below which a tile counts as rendered for the current zoom.
+const SCALE_EPS: f32 = 1e-3;
+const SPACING: Color32 = Color32::from_rgb(0xE8, 0x3E, 0x8C);
 const ACCENT: Color32 = Color32::from_rgb(0x0D, 0x99, 0xFF);
 const REDLINE: Color32 = Color32::from_rgb(0xF2, 0x48, 0x22);
 
@@ -92,6 +96,22 @@ struct Tile {
     region: Rect,
     scale: f32,
     seq: u64,
+    /// Texture size in pixels.
+    px: Vec2,
+}
+
+impl Tile {
+    /// Draws the tile; when it was rendered for the current zoom it is placed on
+    /// the device pixel grid so each texel lands on exactly one pixel (no resampling blur).
+    fn draw(&self, painter: &egui::Painter, view: View, canvas: Rect, ppp: f32, desired: f32) {
+        let mut rect = view.rect_to_screen(canvas, self.region);
+        if (self.scale / desired - 1.0).abs() < SCALE_EPS {
+            let snap = |v: f32| (v * ppp).round() / ppp;
+            rect = Rect::from_min_size(pos2(snap(rect.min.x), snap(rect.min.y)), self.px / ppp);
+        }
+        let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        painter.image(self.texture.id(), rect, uv, Color32::WHITE);
+    }
 }
 
 struct Pending {
@@ -110,6 +130,8 @@ pub struct CanvasState {
     last_change: f64,
     /// Top-level frames of the current page with a cached SVG.
     pub svg_ready: HashSet<NodeIdx>,
+    /// Toggled with ⇧S.
+    hide_spacing: bool,
     ctx: Option<egui::Context>,
 }
 
@@ -135,11 +157,14 @@ impl CanvasState {
         }
         match r.result {
             Ok(image) => {
+                let [w, h] = image.resolution();
+                let px = vec2(w as f32, h as f32);
                 if let Some(t) = self.tiles.get_mut(&key) {
                     t.texture.set(image, TEXTURE);
                     t.region = r.region;
                     t.scale = r.scale;
                     t.seq = r.seq;
+                    t.px = px;
                 } else if let Some(ctx) = &self.ctx {
                     let texture =
                         ctx.load_texture(format!("frame-{}-{:?}", r.frame, r.kind), image, TEXTURE);
@@ -150,6 +175,7 @@ impl CanvasState {
                             region: r.region,
                             scale: r.scale,
                             seq: r.seq,
+                            px,
                         },
                     );
                 }
@@ -259,15 +285,19 @@ pub fn show(
         }
     }
     if !ui.ctx().egui_wants_keyboard_input() {
-        let (fit_page, fit_sel, actual, esc) = ui.input(|i| {
+        let (fit_page, fit_sel, actual, esc, toggle_spacing) = ui.input(|i| {
             let shift = i.modifiers.shift;
             (
                 shift && i.key_pressed(egui::Key::Num1),
                 shift && i.key_pressed(egui::Key::Num2),
                 shift && i.key_pressed(egui::Key::Num0),
                 i.key_pressed(egui::Key::Escape),
+                shift && i.key_pressed(egui::Key::S),
             )
         });
+        if toggle_spacing {
+            st.hide_spacing = !st.hide_spacing;
+        }
         if fit_page && let Some(b) = doc.page_bounds(page) {
             view.fit(canvas, b);
         }
@@ -334,11 +364,12 @@ pub fn show(
         view.to_world(canvas, canvas.max),
     );
     let keep_zone = world_vis.expand2(world_vis.size());
-    let desired = view.zoom * ui.ctx().pixels_per_point();
+    let ppp = ui.ctx().pixels_per_point();
+    let desired = view.zoom * ppp;
     let max_px = (ui.input(|i| i.max_texture_side) as f32).min(8192.0);
     let settled = now - st.last_change > SETTLE_SECS;
     let mut repaint_soon = false;
-    let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    let mut sharpening = false;
 
     for &f in &doc.nodes[page].children {
         let n = &doc.nodes[f];
@@ -391,7 +422,8 @@ pub fn show(
             let visible = fr.intersect(world_vis);
             let slack = 1.0 / desired;
             let good = |region: Rect, scale: f32| {
-                (scale / desired - 1.0).abs() < 0.02 && region.expand(slack).contains_rect(visible)
+                (scale / desired - 1.0).abs() < SCALE_EPS
+                    && region.expand(slack).contains_rect(visible)
             };
             let have = st
                 .tiles
@@ -401,6 +433,7 @@ pub fn show(
                 .pending
                 .get(&detail_key)
                 .is_some_and(|p| good(p.region, p.scale));
+            sharpening |= !have;
             if !have && !queued {
                 if settled {
                     let region = fr.intersect(world_vis.expand2(world_vis.size() * 0.25));
@@ -421,23 +454,11 @@ pub fn show(
         }
 
         match st.tiles.get(&base_key) {
-            Some(t) => {
-                painter.image(
-                    t.texture.id(),
-                    view.rect_to_screen(canvas, t.region),
-                    uv,
-                    Color32::WHITE,
-                );
-            }
+            Some(t) => t.draw(&painter, view, canvas, ppp, desired),
             None => placeholder(&painter, sr, None),
         }
         if let Some(t) = st.tiles.get(&detail_key) {
-            painter.image(
-                t.texture.id(),
-                view.rect_to_screen(canvas, t.region),
-                uv,
-                Color32::WHITE,
-            );
+            t.draw(&painter, view, canvas, ppp, desired);
         }
     }
     // Free GPU memory for frames far outside the viewport.
@@ -449,6 +470,19 @@ pub fn show(
 
     // --- overlays -------------------------------------------------------
     let on_page = |i: NodeIdx| doc.page_of(i) == Some(page);
+    // Auto layout spacing: the selected frame (or the frame laying out the selected
+    // layer); with nothing selected, the hovered frame.
+    let spacing_of = |i: NodeIdx| spacing::is_auto_layout(doc, i).then_some(i);
+    let spacing_target = if st.hide_spacing {
+        None
+    } else if let Some(s) = selected.filter(|&s| on_page(s)) {
+        spacing_of(s).or_else(|| doc.nodes[s].parent.and_then(spacing_of))
+    } else {
+        hovered.filter(|&h| on_page(h)).and_then(spacing_of)
+    };
+    if let Some(sp) = spacing_target.and_then(|t| spacing::spacing(doc, t)) {
+        draw_spacing(&painter, &sp, view, canvas);
+    }
     let sel = selected
         .filter(|&s| on_page(s))
         .and_then(|s| doc.nodes[s].bbox);
@@ -500,7 +534,7 @@ pub fn show(
     painter.text(
         canvas.left_bottom() + vec2(10.0, -10.0),
         Align2::LEFT_BOTTOM,
-        format!("{}%   ·   drag to pan · scroll / pinch / ⌘+scroll to zoom · ⇧1 fit page · ⇧2 fit selection · ⇧0 100% · Esc parent", (view.zoom * 100.0).round()),
+        format!("{}%{}   ·   drag to pan · scroll / pinch / ⌘+scroll to zoom · ⇧1 fit page · ⇧2 fit selection · ⇧0 100% · ⇧S spacing · Esc parent", (view.zoom * 100.0).round(), if sharpening { "  ·  sharpening…" } else { "" }),
         FontId::proportional(11.0),
         label_color,
     );
@@ -586,6 +620,53 @@ fn placeholder(painter: &egui::Painter, r: Rect, error: Option<&String>) {
             r.width() - 16.0,
         );
         painter.galley(r.min + vec2(8.0, 8.0), galley, REDLINE);
+    }
+}
+
+fn draw_spacing(painter: &egui::Painter, sp: &Spacing, view: View, canvas: Rect) {
+    for a in &sp.paddings {
+        let r = view.rect_to_screen(canvas, a.rect);
+        painter.rect_filled(r, 0.0, SPACING.gamma_multiply(0.22));
+    }
+    for a in &sp.gaps {
+        let r = view.rect_to_screen(canvas, a.rect);
+        painter.rect_filled(r, 0.0, SPACING.gamma_multiply(0.12));
+        stripes(painter, r, SPACING.gamma_multiply(0.6));
+    }
+    for a in sp.paddings.iter().chain(&sp.gaps) {
+        let r = view.rect_to_screen(canvas, a.rect);
+        if r.intersects(canvas) {
+            badge(
+                painter,
+                r.center(),
+                Align2::CENTER_CENTER,
+                &num(a.value as f64),
+                SPACING,
+            );
+        }
+    }
+}
+
+/// Diagonal hatching inside `r`, the way Figma marks gaps.
+fn stripes(painter: &egui::Painter, r: Rect, color: Color32) {
+    const STEP: f32 = 6.0;
+    let clip = r.intersect(painter.clip_rect());
+    if clip.width() <= 0.0 || clip.height() <= 0.0 {
+        return;
+    }
+    let p = painter.with_clip_rect(clip);
+    let stroke = Stroke::new(1.0, color);
+    // Lines x - y = c, covering the visible part only.
+    let mut c = (clip.left() - clip.bottom()) - (clip.left() - clip.bottom()).rem_euclid(STEP);
+    while c < clip.right() - clip.top() {
+        p.line_segment(
+            [
+                pos2(c + clip.top(), clip.top()),
+                pos2(c + clip.bottom(), clip.bottom()),
+            ],
+            stroke,
+        );
+        c += STEP;
     }
 }
 

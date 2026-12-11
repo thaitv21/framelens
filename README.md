@@ -8,6 +8,8 @@ It does one job: look at a design and read the properties of its layers. It does
 - **Sharp at any zoom.** Frames are downloaded as SVG and rasterized locally for the current zoom level.
 - **Dev-focused inspector.** Position, size, auto layout, fills, strokes, effects, typography, component props, bound variables, generated CSS and raw JSON.
 - **Redlines.** Select a layer, hover another one: distances are drawn on the canvas.
+- **Auto layout overlay.** Padding (pink) and gaps (hatched) of the selected auto layout frame, or of the frame
+  laying out the selected layer, with their values. Gaps are measured, so `space-between` shows real distances.
 
 ## Build and run
 
@@ -55,6 +57,7 @@ The counter in the status bar ("API calls this month") is tracked locally by thi
 | Click | Select the deepest layer under the pointer |
 | Double-click (canvas or layer tree) | Zoom to that layer |
 | ⇧1 / ⇧2 / ⇧0 | Fit page / fit selection / 100% |
+| ⇧S | Toggle the auto layout spacing overlay |
 | Esc | Select parent |
 
 ## Cache layout
@@ -82,7 +85,8 @@ Delete a folder under `files/` to forget a file.
 | `render` | SVG rasterization worker pool; base + detail tiles |
 | `canvas` | Viewport, tile scheduling, overlays, redlines |
 | `layers` / `inspector` | Left and right panels |
-| `css` / `measure` | CSS generation and distance computation |
+| `css` / `measure` / `spacing` | CSS generation, redline distances, auto layout padding/gap areas |
+| `fonts` | Platform UI/monospace fonts (`FIGMA_LITE_FONT` / `FIGMA_LITE_MONO_FONT` override) |
 
 Rendering keeps two tiles per visible frame: a small whole-frame tile that is always shown, and a detail tile of only
 the visible region at the current zoom, re-rendered ~120 ms after panning/zooming stops.

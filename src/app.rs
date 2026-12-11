@@ -8,7 +8,7 @@ use crate::{
     cache::{self, Cache, Meta},
     canvas::{self, CanvasState, View},
     config::{self, TokenSource},
-    figma_url, inspector,
+    figma_url, fonts, inspector,
     jobs::{JobEvent, Jobs, Source},
     layers,
     model::{Document, NodeIdx},
@@ -111,6 +111,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        fonts::install(&cc.egui_ctx);
         let cache = Cache::open().unwrap_or_else(|e| {
             eprintln!("figma-lite: {e:#}; falling back to a temporary cache");
             Cache::at(std::env::temp_dir().join("figma-lite-cache")).expect("temporary cache")

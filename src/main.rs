@@ -7,12 +7,14 @@ mod canvas;
 mod config;
 mod css;
 mod figma_url;
+mod fonts;
 mod inspector;
 mod jobs;
 mod layers;
 mod measure;
 mod model;
 mod render;
+mod spacing;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
