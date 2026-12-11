@@ -1,0 +1,598 @@
+//! The zoomable page canvas: frame previews, hover/selection overlays and redlines.
+
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
+
+use egui::{
+    Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, TextureFilter,
+    TextureHandle, TextureOptions, TextureWrapMode, Ui, Vec2, pos2, vec2,
+};
+
+use crate::{
+    app::{Action, OpenFile, PageRender},
+    cache::Cache,
+    css::{Rgba, num},
+    measure,
+    model::{Document, NodeIdx},
+    render::{Rendered, Renderer, Request, TileKind},
+};
+
+const MIN_ZOOM: f32 = 0.01;
+const MAX_ZOOM: f32 = 256.0;
+/// Longest side, in pixels, of the whole-frame base tile.
+const BASE_MAX_PX: f32 = 1024.0;
+/// Wait this long after the last pan/zoom before rendering a sharp tile.
+const SETTLE_SECS: f64 = 0.12;
+const ACCENT: Color32 = Color32::from_rgb(0x0D, 0x99, 0xFF);
+const REDLINE: Color32 = Color32::from_rgb(0xF2, 0x48, 0x22);
+
+const TEXTURE: TextureOptions = TextureOptions {
+    magnification: TextureFilter::Linear,
+    minification: TextureFilter::Linear,
+    wrap_mode: TextureWrapMode::ClampToEdge,
+    mipmap_mode: Some(TextureFilter::Linear),
+};
+
+/// Maps canvas (Figma) coordinates to the screen: `screen = rect.min + (p - origin) * zoom`.
+#[derive(Clone, Copy, Debug)]
+pub struct View {
+    pub origin: Pos2,
+    pub zoom: f32,
+    fitted: bool,
+    /// Last fit target and the canvas size it was fitted to. Re-applied when the
+    /// canvas resizes (start-up, panel drags) until the user pans or zooms.
+    fit_target: Option<(Rect, Vec2)>,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            origin: Pos2::ZERO,
+            zoom: 1.0,
+            fitted: false,
+            fit_target: None,
+        }
+    }
+}
+
+impl View {
+    fn to_screen(self, canvas: Rect, p: Pos2) -> Pos2 {
+        canvas.min + (p - self.origin) * self.zoom
+    }
+
+    fn to_world(self, canvas: Rect, p: Pos2) -> Pos2 {
+        self.origin + (p - canvas.min) / self.zoom
+    }
+
+    fn rect_to_screen(self, canvas: Rect, r: Rect) -> Rect {
+        Rect::from_min_max(self.to_screen(canvas, r.min), self.to_screen(canvas, r.max))
+    }
+
+    fn fit(&mut self, canvas: Rect, target: Rect) {
+        let avail = (canvas.size() - vec2(80.0, 80.0)).max(vec2(1.0, 1.0));
+        self.zoom = (avail.x / target.width().max(1.0))
+            .min(avail.y / target.height().max(1.0))
+            .clamp(MIN_ZOOM, MAX_ZOOM);
+        self.origin = target.center() - canvas.size() / (2.0 * self.zoom);
+        self.fitted = true;
+        self.fit_target = Some((target, canvas.size()));
+    }
+
+    fn zoom_at(&mut self, canvas: Rect, screen: Pos2, factor: f32) {
+        let anchor = self.to_world(canvas, screen);
+        self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.origin = anchor - (screen - canvas.min) / self.zoom;
+    }
+}
+
+struct Tile {
+    texture: TextureHandle,
+    region: Rect,
+    scale: f32,
+    seq: u64,
+}
+
+struct Pending {
+    seq: u64,
+    region: Rect,
+    scale: f32,
+}
+
+#[derive(Default)]
+pub struct CanvasState {
+    epoch: u64,
+    seq: u64,
+    tiles: HashMap<(NodeIdx, TileKind), Tile>,
+    pending: HashMap<(NodeIdx, TileKind), Pending>,
+    failed: HashMap<NodeIdx, String>,
+    last_change: f64,
+    /// Top-level frames of the current page with a cached SVG.
+    pub svg_ready: HashSet<NodeIdx>,
+    ctx: Option<egui::Context>,
+}
+
+impl CanvasState {
+    /// Forget every tile (page switched); in-flight results become stale.
+    pub fn reset(&mut self) {
+        self.epoch += 1;
+        self.tiles.clear();
+        self.pending.clear();
+        self.failed.clear();
+    }
+
+    pub fn accept(&mut self, r: Rendered) {
+        if r.epoch != self.epoch {
+            return;
+        }
+        let key = (r.frame, r.kind);
+        if self.pending.get(&key).is_some_and(|p| p.seq == r.seq) {
+            self.pending.remove(&key);
+        }
+        if self.tiles.get(&key).is_some_and(|t| t.seq > r.seq) {
+            return;
+        }
+        match r.result {
+            Ok(image) => {
+                if let Some(t) = self.tiles.get_mut(&key) {
+                    t.texture.set(image, TEXTURE);
+                    t.region = r.region;
+                    t.scale = r.scale;
+                    t.seq = r.seq;
+                } else if let Some(ctx) = &self.ctx {
+                    let texture =
+                        ctx.load_texture(format!("frame-{}-{:?}", r.frame, r.kind), image, TEXTURE);
+                    self.tiles.insert(
+                        key,
+                        Tile {
+                            texture,
+                            region: r.region,
+                            scale: r.scale,
+                            seq: r.seq,
+                        },
+                    );
+                }
+            }
+            Err(e) => {
+                self.failed.insert(r.frame, e);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn submit(
+        &mut self,
+        renderer: &Renderer,
+        svg_path: std::path::PathBuf,
+        frame: NodeIdx,
+        kind: TileKind,
+        frame_rect: Rect,
+        region: Rect,
+        scale: f32,
+    ) {
+        self.seq += 1;
+        self.pending.insert(
+            (frame, kind),
+            Pending {
+                seq: self.seq,
+                region,
+                scale,
+            },
+        );
+        renderer.submit(Request {
+            epoch: self.epoch,
+            frame,
+            kind,
+            seq: self.seq,
+            svg_path,
+            frame_rect,
+            region,
+            scale,
+        });
+    }
+}
+
+pub fn show(
+    ui: &mut Ui,
+    file: &mut OpenFile,
+    renderer: &Renderer,
+    cache: &Cache,
+    actions: &mut Vec<Action>,
+) {
+    let (resp, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
+    let canvas = resp.rect;
+    let OpenFile {
+        key,
+        doc,
+        page,
+        selected,
+        hovered,
+        views,
+        fit_request,
+        canvas: st,
+        page_render,
+        ..
+    } = file;
+    let page = *page;
+    st.ctx.get_or_insert_with(|| ui.ctx().clone());
+    let now = ui.input(|i| i.time);
+
+    // --- viewport -------------------------------------------------------
+    let view = views.entry(page).or_default();
+    if !view.fitted {
+        match doc.page_bounds(page) {
+            Some(b) => view.fit(canvas, b),
+            None => view.fitted = true,
+        }
+    }
+    if let Some(target) = fit_request.take() {
+        view.fit(canvas, target);
+    }
+    if let Some((target, size)) = view.fit_target
+        && size != canvas.size()
+    {
+        view.fit(canvas, target);
+    }
+    let before = (view.origin, view.zoom);
+    if resp.dragged() {
+        view.origin -= resp.drag_delta() / view.zoom;
+        view.fit_target = None;
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
+    if resp.contains_pointer() {
+        let (zoom, scroll, pointer) = ui.input(|i| {
+            (
+                i.zoom_delta(),
+                i.smooth_scroll_delta(),
+                i.pointer.hover_pos(),
+            )
+        });
+        if zoom != 1.0 {
+            if let Some(p) = pointer {
+                view.zoom_at(canvas, p, zoom);
+                view.fit_target = None;
+            }
+        } else if scroll != Vec2::ZERO {
+            view.origin -= scroll / view.zoom;
+            view.fit_target = None;
+        }
+    }
+    if !ui.ctx().egui_wants_keyboard_input() {
+        let (fit_page, fit_sel, actual, esc) = ui.input(|i| {
+            let shift = i.modifiers.shift;
+            (
+                shift && i.key_pressed(egui::Key::Num1),
+                shift && i.key_pressed(egui::Key::Num2),
+                shift && i.key_pressed(egui::Key::Num0),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        if fit_page && let Some(b) = doc.page_bounds(page) {
+            view.fit(canvas, b);
+        }
+        if fit_sel && let Some(b) = selected.and_then(|s| doc.nodes[s].bbox) {
+            view.fit(canvas, b);
+        }
+        if actual {
+            view.zoom_at(canvas, canvas.center(), 1.0 / view.zoom);
+            view.fit_target = None;
+        }
+        if esc {
+            let parent = selected
+                .and_then(|s| doc.nodes[s].parent)
+                .filter(|&p| doc.nodes[p].kind != "CANVAS");
+            actions.push(Action::Select {
+                node: parent,
+                reveal: true,
+            });
+        }
+    }
+    if (view.origin, view.zoom) != before {
+        st.last_change = now;
+    }
+    let view = *view;
+
+    // --- hit testing ----------------------------------------------------
+    let hit = resp
+        .hover_pos()
+        .and_then(|p| doc.hit_test(page, view.to_world(canvas, p)));
+    if resp.contains_pointer() {
+        *hovered = hit;
+    }
+    if resp.clicked() {
+        actions.push(Action::Select {
+            node: hit,
+            reveal: true,
+        });
+    }
+    if resp.double_clicked()
+        && let Some(h) = hit
+    {
+        actions.push(Action::ZoomTo(h));
+    }
+
+    // --- frames ---------------------------------------------------------
+    let bg = doc.nodes[page]
+        .raw
+        .get("backgroundColor")
+        .and_then(Rgba::from_value)
+        .map_or(Color32::from_gray(0xF5), |c| {
+            let [r, g, b, _] = c.bytes();
+            Color32::from_rgb(r, g, b)
+        });
+    painter.rect_filled(canvas, 0.0, bg);
+    let dark_bg = (bg.r() as u32 + bg.g() as u32 + bg.b() as u32) < 384;
+    let label_color = if dark_bg {
+        Color32::from_gray(170)
+    } else {
+        Color32::from_gray(110)
+    };
+
+    let world_vis = Rect::from_min_max(
+        view.to_world(canvas, canvas.min),
+        view.to_world(canvas, canvas.max),
+    );
+    let keep_zone = world_vis.expand2(world_vis.size());
+    let desired = view.zoom * ui.ctx().pixels_per_point();
+    let max_px = (ui.input(|i| i.max_texture_side) as f32).min(8192.0);
+    let settled = now - st.last_change > SETTLE_SECS;
+    let mut repaint_soon = false;
+    let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+
+    for &f in &doc.nodes[page].children {
+        let n = &doc.nodes[f];
+        let Some(fr) = n.bbox.filter(|_| n.visible) else {
+            continue;
+        };
+        let sr = view.rect_to_screen(canvas, fr);
+        if !sr.intersects(canvas) {
+            continue;
+        }
+        if sr.width() > 24.0 {
+            let label = painter.layout(
+                n.name.clone(),
+                FontId::proportional(11.0),
+                label_color,
+                sr.width(),
+            );
+            let pos =
+                sr.left_top() - vec2(0.0, label.rows.first().map_or(12.0, |r| r.height()) + 3.0);
+            painter.galley(pos, label, label_color);
+        }
+
+        if !st.svg_ready.contains(&f) || sr.width().max(sr.height()) < 3.0 {
+            placeholder(&painter, sr, None);
+            wireframe(&painter, doc, f, view, canvas);
+            continue;
+        }
+        if let Some(err) = st.failed.get(&f) {
+            placeholder(&painter, sr, Some(err));
+            continue;
+        }
+
+        let svg_path = cache.svg_path(key, &n.id);
+        let base_key = (f, TileKind::Base);
+        let base_scale = (BASE_MAX_PX / fr.width().max(fr.height()).max(1.0)).min(2.0);
+        if !st.tiles.contains_key(&base_key) && !st.pending.contains_key(&base_key) {
+            st.submit(
+                renderer,
+                svg_path.clone(),
+                f,
+                TileKind::Base,
+                fr,
+                fr,
+                base_scale,
+            );
+        }
+
+        let detail_key = (f, TileKind::Detail);
+        if desired > base_scale * 1.05 {
+            let visible = fr.intersect(world_vis);
+            let slack = 1.0 / desired;
+            let good = |region: Rect, scale: f32| {
+                (scale / desired - 1.0).abs() < 0.02 && region.expand(slack).contains_rect(visible)
+            };
+            let have = st
+                .tiles
+                .get(&detail_key)
+                .is_some_and(|t| good(t.region, t.scale));
+            let queued = st
+                .pending
+                .get(&detail_key)
+                .is_some_and(|p| good(p.region, p.scale));
+            if !have && !queued {
+                if settled {
+                    let region = fr.intersect(world_vis.expand2(world_vis.size() * 0.25));
+                    let side = region.width().max(region.height()) * desired;
+                    let scale = if side > max_px {
+                        desired * max_px / side
+                    } else {
+                        desired
+                    };
+                    st.submit(renderer, svg_path, f, TileKind::Detail, fr, region, scale);
+                } else {
+                    repaint_soon = true;
+                }
+            }
+        } else {
+            st.tiles.remove(&detail_key);
+            st.pending.remove(&detail_key);
+        }
+
+        match st.tiles.get(&base_key) {
+            Some(t) => {
+                painter.image(
+                    t.texture.id(),
+                    view.rect_to_screen(canvas, t.region),
+                    uv,
+                    Color32::WHITE,
+                );
+            }
+            None => placeholder(&painter, sr, None),
+        }
+        if let Some(t) = st.tiles.get(&detail_key) {
+            painter.image(
+                t.texture.id(),
+                view.rect_to_screen(canvas, t.region),
+                uv,
+                Color32::WHITE,
+            );
+        }
+    }
+    // Free GPU memory for frames far outside the viewport.
+    st.tiles
+        .retain(|(f, _), _| doc.nodes[*f].bbox.is_some_and(|b| b.intersects(keep_zone)));
+    if repaint_soon {
+        ui.ctx().request_repaint_after(Duration::from_millis(60));
+    }
+
+    // --- overlays -------------------------------------------------------
+    let on_page = |i: NodeIdx| doc.page_of(i) == Some(page);
+    let sel = selected
+        .filter(|&s| on_page(s))
+        .and_then(|s| doc.nodes[s].bbox);
+    let hov = hovered
+        .filter(|&h| Some(h) != *selected && on_page(h))
+        .and_then(|h| doc.nodes[h].bbox);
+    if let Some(h) = hov {
+        painter.rect_stroke(
+            view.rect_to_screen(canvas, h),
+            0.0,
+            Stroke::new(1.0, ACCENT),
+            StrokeKind::Outside,
+        );
+    }
+    if let Some(s) = sel {
+        let sr = view.rect_to_screen(canvas, s);
+        painter.rect_stroke(sr, 0.0, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
+        badge(
+            &painter,
+            pos2(sr.center().x, sr.bottom() + 6.0),
+            Align2::CENTER_TOP,
+            &format!("{} × {}", num(s.width() as f64), num(s.height() as f64)),
+            ACCENT,
+        );
+    }
+    if let (Some(s), Some(h)) = (sel, hov) {
+        for m in measure::measure(s, h) {
+            let (a, b) = (view.to_screen(canvas, m.from), view.to_screen(canvas, m.to));
+            painter.line_segment([a, b], Stroke::new(1.0, REDLINE));
+            let tick = if (a.x - b.x).abs() > (a.y - b.y).abs() {
+                vec2(0.0, 4.0)
+            } else {
+                vec2(4.0, 0.0)
+            };
+            for p in [a, b] {
+                painter.line_segment([p - tick, p + tick], Stroke::new(1.0, REDLINE));
+            }
+            badge(
+                &painter,
+                a + (b - a) / 2.0,
+                Align2::CENTER_CENTER,
+                &num(m.value as f64),
+                REDLINE,
+            );
+        }
+    }
+
+    // --- HUD ------------------------------------------------------------
+    painter.text(
+        canvas.left_bottom() + vec2(10.0, -10.0),
+        Align2::LEFT_BOTTOM,
+        format!("{}%   ·   drag to pan · scroll / pinch / ⌘+scroll to zoom · ⇧1 fit page · ⇧2 fit selection · ⇧0 100% · Esc parent", (view.zoom * 100.0).round()),
+        FontId::proportional(11.0),
+        label_color,
+    );
+
+    let missing = doc.nodes[page]
+        .children
+        .iter()
+        .filter(|&&f| {
+            doc.nodes[f].visible && doc.nodes[f].bbox.is_some() && !st.svg_ready.contains(&f)
+        })
+        .count();
+    if missing > 0 {
+        egui::Area::new(egui::Id::unique(("page-render", page)))
+            .fixed_pos(pos2(canvas.center().x, canvas.top() + 12.0))
+            .pivot(Align2::CENTER_TOP)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| match page_render.get(&page) {
+                        Some(PageRender::Fetching) => {
+                            ui.spinner();
+                            ui.label("Rendering page previews…");
+                        }
+                        state => {
+                            if let Some(PageRender::Failed(e)) = state {
+                                ui.colored_label(REDLINE, "Render failed").on_hover_text(e);
+                            } else {
+                                ui.label(format!("{missing} frame(s) have no preview yet. Inspecting works without them."));
+                            }
+                            if ui.button("Render previews (1 API call)").clicked() {
+                                actions.push(Action::RenderPage(page));
+                            }
+                        }
+                    });
+                });
+            });
+    }
+}
+
+/// Outlines of a frame's descendants, so a page is usable before its previews exist.
+fn wireframe(painter: &egui::Painter, doc: &Document, frame: NodeIdx, view: View, canvas: Rect) {
+    const MAX_OUTLINES: usize = 4000;
+    let stroke = Stroke::new(1.0, Color32::from_gray(205));
+    let mut stack: Vec<NodeIdx> = doc.nodes[frame].children.clone();
+    let mut drawn = 0;
+    while let Some(i) = stack.pop() {
+        let n = &doc.nodes[i];
+        if !n.visible {
+            continue;
+        }
+        if let Some(b) = n.bbox {
+            let r = view.rect_to_screen(canvas, b);
+            if r.width() < 2.0 && r.height() < 2.0 {
+                continue;
+            }
+            if r.intersects(canvas) {
+                painter.rect_stroke(r, 0.0, stroke, StrokeKind::Inside);
+                drawn += 1;
+                if drawn >= MAX_OUTLINES {
+                    return;
+                }
+            }
+        }
+        stack.extend(&n.children);
+    }
+}
+
+fn placeholder(painter: &egui::Painter, r: Rect, error: Option<&String>) {
+    painter.rect_filled(r, 0.0, Color32::from_gray(250));
+    painter.rect_stroke(
+        r,
+        0.0,
+        Stroke::new(1.0, Color32::from_gray(200)),
+        StrokeKind::Inside,
+    );
+    if let Some(e) = error
+        && r.width() > 80.0
+        && r.height() > 30.0
+    {
+        let galley = painter.layout(
+            format!("Preview failed: {e}"),
+            FontId::proportional(11.0),
+            REDLINE,
+            r.width() - 16.0,
+        );
+        painter.galley(r.min + vec2(8.0, 8.0), galley, REDLINE);
+    }
+}
+
+fn badge(painter: &egui::Painter, pos: Pos2, anchor: Align2, text: &str, color: Color32) {
+    let galley =
+        painter.layout_no_wrap(text.to_owned(), FontId::proportional(11.0), Color32::WHITE);
+    let rect = anchor.anchor_size(pos, galley.size() + vec2(8.0, 4.0));
+    painter.rect_filled(rect, CornerRadius::same(3), color);
+    painter.galley(rect.min + vec2(4.0, 2.0), galley, Color32::WHITE);
+}
