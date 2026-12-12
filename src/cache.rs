@@ -69,7 +69,7 @@ impl Cache {
         &self.root
     }
 
-    fn file_dir(&self, key: &str) -> PathBuf {
+    pub(crate) fn file_dir(&self, key: &str) -> PathBuf {
         self.root.join("files").join(key)
     }
 
@@ -190,6 +190,52 @@ impl Cache {
             .join(format!("{}.svgz", file_name_for(node_id)))
     }
 
+    /// Cached translations, one JSON map per language.
+    pub fn translations_dir(&self) -> PathBuf {
+        self.root.join("translations")
+    }
+
+    /// The files of a cached file worth carrying to another computer, as
+    /// (path inside the file's folder, absolute path, size): the document,
+    /// page chunks and, with `previews`, frame SVGs. Call [`Cache::migrate`]
+    /// first so everything is compressed.
+    pub fn file_entries(&self, key: &str, previews: bool) -> Vec<(String, PathBuf, u64)> {
+        let mut out = Vec::new();
+        let doc = self.document_path(key);
+        if let Ok(m) = fs::metadata(&doc) {
+            out.push(("document.json.gz".to_owned(), doc, m.len()));
+        }
+        let mut dirs = vec![("pages", self.pages_dir(key), ".json.gz")];
+        if previews {
+            dirs.push(("svg", self.svg_dir(key), ".svgz"));
+        }
+        for (prefix, dir, suffix) in dirs {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut files: Vec<(String, PathBuf, u64)> = entries
+                .flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().to_str()?.to_owned();
+                    let len = e.metadata().ok()?.len();
+                    name.ends_with(suffix)
+                        .then(|| (format!("{prefix}/{name}"), e.path(), len))
+                })
+                .collect();
+            files.sort();
+            out.extend(files);
+        }
+        out
+    }
+
+    pub fn write_meta(&self, meta: &Meta) -> Result<()> {
+        fs::create_dir_all(self.file_dir(&meta.file_key))?;
+        atomic_write(
+            &self.meta_path(&meta.file_key),
+            &serde_json::to_vec_pretty(meta)?,
+        )
+    }
+
     pub fn read_meta(&self, key: &str) -> Option<Meta> {
         serde_json::from_slice(&fs::read(self.meta_path(key)).ok()?).ok()
     }
@@ -290,12 +336,22 @@ pub fn read_file(path: &Path) -> io::Result<Vec<u8>> {
     let size = bytes
         .last_chunk::<4>()
         .map_or(0, |t| u32::from_le_bytes(*t) as usize);
-    let mut out = Vec::with_capacity(size.max(bytes.len()));
-    GzDecoder::new(&bytes[..]).read_to_end(&mut out)?;
+    // Bounded: cached files may come from an untrusted bundle.
+    const MAX: u64 = 4 << 30;
+    let mut out = Vec::with_capacity(size.min(MAX as usize).max(bytes.len()));
+    GzDecoder::new(&bytes[..])
+        .take(MAX + 1)
+        .read_to_end(&mut out)?;
+    if out.len() as u64 > MAX {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "cached file is too large",
+        ));
+    }
     Ok(out)
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, bytes).with_context(|| format!("cannot write {}", tmp.display()))?;
     fs::rename(&tmp, path).with_context(|| format!("cannot write {}", path.display()))?;

@@ -2,6 +2,7 @@
 
 mod api;
 mod app;
+mod bundle;
 mod cache;
 mod canvas;
 mod config;
@@ -11,6 +12,7 @@ mod fonts;
 mod inspector;
 mod jobs;
 mod layers;
+mod mcp;
 mod measure;
 mod mem;
 mod menu;
@@ -18,6 +20,7 @@ mod model;
 mod progress;
 mod render;
 mod spacing;
+mod style;
 mod translate;
 
 fn main() -> eframe::Result {

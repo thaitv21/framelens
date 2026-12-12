@@ -4,6 +4,7 @@ use std::{fs, io::Write, path::PathBuf};
 
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
 
 pub fn dirs() -> Option<ProjectDirs> {
     ProjectDirs::from("dev", "figma-lite", "figma-lite")
@@ -48,4 +49,118 @@ pub fn save_token(token: &str) -> Result<PathBuf> {
         .with_context(|| format!("cannot write {}", path.display()))?;
     f.write_all(token.trim().as_bytes())?;
     Ok(path)
+}
+
+/// Light, dark, or following the system.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    pub const ALL: [Theme; 3] = [Theme::System, Theme::Light, Theme::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Theme::System => "System",
+            Theme::Light => "Light",
+            Theme::Dark => "Dark",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Theme::System => "system",
+            Theme::Light => "light",
+            Theme::Dark => "dark",
+        }
+    }
+}
+
+/// User preferences, in `settings.json` in the config directory.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: Theme,
+    /// Serve the open file to AI agents over MCP on localhost.
+    pub mcp: bool,
+    pub mcp_port: u16,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: Theme::System,
+            mcp: true,
+            mcp_port: 3850,
+        }
+    }
+}
+
+fn settings_path() -> Option<PathBuf> {
+    Some(dirs()?.config_dir().join("settings.json"))
+}
+
+/// Missing or invalid fields fall back to their defaults one by one, so a
+/// single bad value does not reset the others (e.g. turn MCP back on).
+pub fn load_settings() -> Settings {
+    let value = settings_path()
+        .and_then(|p| fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    settings_from(value)
+}
+
+fn settings_from(value: Option<serde_json::Value>) -> Settings {
+    let mut s = Settings::default();
+    let Some(serde_json::Value::Object(m)) = value else {
+        return s;
+    };
+    if let Some(v) = m
+        .get("theme")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+    {
+        s.theme = v;
+    }
+    if let Some(v) = m.get("mcp").and_then(serde_json::Value::as_bool) {
+        s.mcp = v;
+    }
+    if let Some(v) = m
+        .get("mcp_port")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok())
+        .filter(|&p| p != 0)
+    {
+        s.mcp_port = v;
+    }
+    s
+}
+
+pub fn save_settings(settings: &Settings) -> Result<()> {
+    let path = settings_path().context("cannot determine a config directory")?;
+    fs::create_dir_all(path.parent().expect("settings path has a parent"))?;
+    fs::write(&path, serde_json::to_vec_pretty(settings)?)
+        .with_context(|| format!("cannot write {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn bad_settings_fields_fall_back_one_by_one() {
+        let s = settings_from(Some(
+            json!({"theme": "neon", "mcp": false, "mcp_port": 99999}),
+        ));
+        assert_eq!(s.theme, Theme::System);
+        assert!(!s.mcp, "a bad theme must not turn MCP back on");
+        assert_eq!(s.mcp_port, 3850);
+        let s = settings_from(Some(json!({"theme": "dark", "mcp_port": 4000})));
+        assert_eq!((s.theme, s.mcp, s.mcp_port), (Theme::Dark, true, 4000));
+        assert_eq!(settings_from(None), Settings::default());
+    }
 }

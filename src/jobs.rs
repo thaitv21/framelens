@@ -13,6 +13,7 @@ use anyhow::{Context, Result};
 
 use crate::{
     api::{self, Client},
+    bundle,
     cache::{self, Cache, Meta},
     model::Document,
     progress::{Progress, log},
@@ -41,6 +42,8 @@ pub enum Task {
     Open,
     Render { page_id: String },
     LoadPage { page_id: String },
+    Export,
+    Import,
 }
 
 pub enum JobEvent {
@@ -54,6 +57,21 @@ pub enum JobEvent {
         file_key: String,
         page_id: String,
         failed: Vec<String>,
+    },
+    Exported {
+        path: std::path::PathBuf,
+        bytes: u64,
+        previews: usize,
+    },
+    Imported {
+        file_key: String,
+        name: String,
+    },
+    /// A newer copy is cached; ask before replacing it.
+    ImportConflict {
+        path: std::path::PathBuf,
+        existing: Meta,
+        incoming: Box<bundle::Manifest>,
     },
     Failed {
         file_key: String,
@@ -160,6 +178,69 @@ impl Jobs {
     }
 
     /// Fetches the layers of one page of a large file, then re-opens it from cache.
+    /// Packs a cached file into a `.figlite` bundle.
+    pub fn export(&mut self, cache: Cache, req: bundle::ExportRequest) {
+        self.spawn("Exporting…", move |_| {
+            let key = req.meta.file_key.clone();
+            match bundle::export(&cache, &req) {
+                Ok(e) => {
+                    log(&format!(
+                        "export {key}: {} bytes to {}",
+                        e.bytes,
+                        e.path.display()
+                    ));
+                    JobEvent::Exported {
+                        path: e.path,
+                        bytes: e.bytes,
+                        previews: e.previews,
+                    }
+                }
+                Err(e) => {
+                    log(&format!("export {key} failed: {e:#}"));
+                    JobEvent::Failed {
+                        file_key: key,
+                        task: Task::Export,
+                        error: format!("Export failed: {e:#}"),
+                    }
+                }
+            }
+        });
+    }
+
+    /// Unpacks a `.figlite` bundle into the cache.
+    pub fn import(&mut self, cache: Cache, path: std::path::PathBuf, replace_newer: bool) {
+        self.spawn("Importing…", move |_| {
+            match bundle::import(&cache, &path, replace_newer) {
+                Ok(i) => {
+                    log(&format!(
+                        "import {}: from {}",
+                        i.manifest.file_key,
+                        path.display()
+                    ));
+                    JobEvent::Imported {
+                        file_key: i.manifest.file_key,
+                        name: i.manifest.name,
+                    }
+                }
+                Err(e) => match e.downcast::<bundle::Conflict>() {
+                    Ok(c) => JobEvent::ImportConflict {
+                        path,
+                        existing: c.existing,
+                        incoming: Box::new(c.incoming),
+                    },
+                    Err(e) => {
+                        log(&format!("import {} failed: {e:#}", path.display()));
+                        JobEvent::Failed {
+                            file_key: String::new(),
+                            task: Task::Import,
+                            error: format!("Import failed: {e:#}"),
+                        }
+                    }
+                },
+            }
+        });
+    }
+
     pub fn load_page(
         &mut self,
         cache: Cache,

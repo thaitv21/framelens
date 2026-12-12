@@ -237,6 +237,20 @@ pub fn rasterize(
     region: Rect,
     scale: f32,
 ) -> (Rect, Result<ColorImage, String>) {
+    let (covered, pixmap) = rasterize_pixmap(tree, frame_rect, region, scale);
+    let image = pixmap.map(|p| {
+        ColorImage::from_rgba_premultiplied([p.width() as usize, p.height() as usize], p.data())
+    });
+    (covered, image)
+}
+
+/// [`rasterize`], keeping tiny-skia's pixmap (e.g. to encode a PNG).
+pub fn rasterize_pixmap(
+    tree: &usvg::Tree,
+    frame_rect: Rect,
+    region: Rect,
+    scale: f32,
+) -> (Rect, Result<tiny_skia::Pixmap, String>) {
     let w = (region.width() * scale).ceil().max(1.0) as u32;
     let h = (region.height() * scale).ceil().max(1.0) as u32;
     let covered = Rect::from_min_size(region.min, egui::vec2(w as f32, h as f32) / scale);
@@ -256,8 +270,7 @@ pub fn rasterize(
         -(region.min.y - frame_rect.min.y) * scale,
     );
     resvg::render(tree, transform, &mut pixmap.as_mut());
-    let image = ColorImage::from_rgba_premultiplied([w as usize, h as usize], pixmap.data());
-    (covered, Ok(image))
+    (covered, Ok(pixmap))
 }
 
 #[cfg(test)]

@@ -148,6 +148,12 @@ impl Translator {
         self.save_settings();
     }
 
+    /// Re-reads the cached translations (e.g. after an import added some).
+    pub fn reload(&mut self) {
+        self.map = self.load_map(&self.settings.target);
+        self.failed.clear();
+    }
+
     /// The translation of `s`, when translation is on and one is known.
     /// `None` also for strings already in the target language.
     pub fn get(&self, s: &str) -> Option<&str> {

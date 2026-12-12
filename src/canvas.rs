@@ -6,8 +6,8 @@ use std::{
 };
 
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, TextureFilter,
-    TextureHandle, TextureOptions, TextureWrapMode, Ui, Vec2, pos2, vec2,
+    Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
+    TextureFilter, TextureHandle, TextureOptions, TextureWrapMode, Ui, Vec2, pos2, vec2,
 };
 
 use crate::{
@@ -22,6 +22,13 @@ use crate::{
 };
 
 const MIN_ZOOM: f32 = 0.01;
+const SHORTCUTS: &str = "Drag / scroll — pan\n\
+    Pinch, ⌘ + scroll — zoom\n\
+    Click — select · double-click — zoom to layer\n\
+    Hover with a selection — distances\n\
+    ⇧1 fit page · ⇧2 fit selection · ⇧0 100%\n\
+    ⇧S spacing overlay · ⇧T translate\n\
+    Esc — select parent";
 const MAX_ZOOM: f32 = 256.0;
 /// Longest side, in pixels, of the whole-frame base tile.
 const BASE_MAX_PX: f32 = 1024.0;
@@ -287,7 +294,9 @@ pub fn show(
             view.fit_target = None;
         }
     }
-    if !ui.ctx().egui_wants_keyboard_input() {
+    // Not while typing, nor while a dialog is open over the canvas.
+    let modal_open = ui.ctx().memory(|m| m.top_modal_layer().is_some());
+    if !ui.ctx().egui_wants_keyboard_input() && !modal_open {
         let (fit_page, fit_sel, actual, esc, toggle_spacing, toggle_translate) = ui.input(|i| {
             let shift = i.modifiers.shift;
             (
@@ -543,13 +552,26 @@ pub fn show(
     }
 
     // --- HUD ------------------------------------------------------------
-    painter.text(
-        canvas.left_bottom() + vec2(10.0, -10.0),
-        Align2::LEFT_BOTTOM,
-        format!("{}%{}   ·   drag to pan · scroll / pinch / ⌘+scroll to zoom · ⇧1 fit page · ⇧2 fit selection · ⇧0 100% · ⇧S spacing · ⇧T translate · Esc parent", (view.zoom * 100.0).round(), if sharpening { "  ·  sharpening…" } else { "" }),
-        FontId::proportional(11.0),
-        label_color,
-    );
+    egui::Area::new(egui::Id::unique(("hud", page)))
+        .fixed_pos(canvas.left_bottom() + vec2(10.0, -10.0))
+        .pivot(Align2::LEFT_BOTTOM)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style())
+                .inner_margin(egui::Margin::symmetric(8, 3))
+                .corner_radius(6)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("{}%", (view.zoom * 100.0).round())).monospace(),
+                        );
+                        if sharpening {
+                            ui.weak("sharpening…");
+                        }
+                        ui.weak("ⓘ").on_hover_text(SHORTCUTS);
+                    });
+                });
+        });
 
     let missing = doc.nodes[page]
         .children

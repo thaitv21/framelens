@@ -10,6 +10,11 @@ It does one job: look at a design and read the properties of its layers. It does
 - **Redlines.** Select a layer, hover another one: distances are drawn on the canvas.
 - **Auto layout overlay.** Padding (pink) and gaps (hatched) of the selected auto layout frame, or of the frame
   laying out the selected layer, with their values. Gaps are measured, so `space-between` shows real distances.
+- **Translation.** Layer names and text shown in your language (see below).
+- **MCP server.** AI agents read the open file and selection over localhost (see below).
+- **Export / import.** Pack a cached file into one `.figlite` bundle and open it on another computer with no token
+  and no API calls (see below).
+- **Light, dark or system theme**, and a native macOS menu bar.
 
 ## Build and run
 
@@ -76,8 +81,8 @@ The counter in the status bar ("API calls this month") is tracked locally by thi
 
 ## Translation
 
-Designs are often written in the designer's language. **文A Translate** in the toolbar (or ⇧T on the canvas) shows
-layer names and text in the language picked next to it (English by default):
+Designs are often written in the designer's language. **View > Translate Text** (or ⇧T on the canvas) shows layer
+names and text in the language picked in **View > Translate To** (English by default):
 
 - Canvas: each visible text layer is covered by its translation, on a pale yellow label sized to the layer.
 - Layer tree: translated names; hover a row for the original.
@@ -90,14 +95,66 @@ Figma API call. Do not enable it for designs whose text must not leave your mach
 
 ## Menu bar (macOS)
 
+On macOS every command is in the menu bar and the window has no toolbar:
+
 | Item | Action |
 |---|---|
-| File > Open URL… (⌘O) | Focus the URL field |
+| Figma Lite > Figma Token… | Set or replace the token |
+| Figma Lite > MCP Server | Start or stop the MCP server |
+| File > Open URL… (⌘O) | Open a file by URL or key |
 | File > Open Recent | Re-open a cached file (no API call) |
 | File > Refresh from Figma (⌘R) | Re-fetch the open file (1 API call) |
-| File > Figma Token… | Set or replace the token |
+| File > Export… (⌘E) | Save the open file as a `.figlite` bundle |
+| File > Import… (⌘I) | Add a `.figlite` bundle to the cache and open it |
+| View > Translate Text, Translate To | Translation on/off and its language |
+| View > Appearance | System, Light or Dark |
 
-On other platforms the same actions are on the toolbar (Open, Refresh, Recent, Token).
+On Windows and Linux the same commands are on an in-window toolbar. Preferences are kept in `settings.json` in the
+config directory.
+
+## Moving files between computers
+
+**File > Export…** packs the open file into a `.figlite` bundle; **File > Import…**, dropping the bundle on the window,
+or `figma-lite path/to/file.figlite` unpacks it into the cache and opens it. The receiver needs no Figma token and
+uses no API calls. Sending the Figma link works too, but then the receiver fetches everything again with their own
+token and access.
+
+A bundle is a plain ZIP (entries stored as is, since they are already gzipped):
+
+```
+manifest.json          format version, file key, name, Figma version, fetch and export time, loaded pages
+document.json.gz       the file (the skeleton for large files)
+pages/*.json.gz        layers of the pages loaded on the exporting computer
+svg/*.svgz             frame previews (optional: unticked, the bundle is much smaller but pages must be rendered again)
+translations/<l>.json  cached translations of this file's text
+```
+
+It never contains the Figma token, but anyone who gets it can view the design, even without access in Figma.
+Importing treats bundles as untrusted: only the entry names above are extracted, sizes are capped, and a bundle older
+than the copy already cached asks before replacing it. The same version is merged (the receiver keeps pages and
+previews they already had).
+
+## MCP server
+
+Figma Lite serves the file it has open to AI agents (Claude Code, Cursor, …) over MCP at
+`http://127.0.0.1:3850/mcp` (Streamable HTTP, JSON responses). It never calls the Figma API: agents see what is
+cached, and the status bar shows the address (click to copy it).
+
+```bash
+claude mcp add --transport http figma-lite http://127.0.0.1:3850/mcp
+```
+
+| Tool | Returns |
+|---|---|
+| `get_current_file` | File name, version, pages (and whether their layers are loaded), current page, selection |
+| `get_selection` | The selected layer: bounds, text, CSS, auto layout, component, styles, children (`depth`, `raw`) |
+| `get_node` | The same for any `node_id` (`12:34`, or `12-34` from a URL) |
+| `search_nodes` | Layers whose name or text contains `query`, optionally by `type` and across pages |
+| `get_node_image` | A PNG of a layer, cut from its frame's cached preview (`scale`, max 2048 px) |
+| `list_cached_files` | Files cached on this computer |
+
+It listens on the loopback interface only and rejects requests whose `Origin` is not localhost, so web pages cannot
+read designs through it. Turn it off in **Figma Lite > MCP Server**; change the port with `mcp_port` in `settings.json`.
 
 ## Cache layout
 
@@ -123,6 +180,7 @@ API calls.
 |---|---|
 | `figma_url` | Parse file URLs, branch URLs and `node-id` |
 | `api` | Blocking REST client; readable errors for 403/404/429 |
+| `bundle` | `.figlite` export and import |
 | `cache` | On-disk gzipped cache, atomic writes, legacy migration, API call counter |
 | `jobs` | Background threads for fetching and parsing (UI never blocks) |
 | `model` | File JSON flattened into a node arena; hit testing |
@@ -132,6 +190,8 @@ API calls.
 | `css` / `measure` / `spacing` | CSS generation, redline distances, auto layout padding/gap areas |
 | `mem` | Debounced return of freed heap to the OS |
 | `translate` | Batched translation through Google Translate, cached per language |
+| `mcp` | MCP server (Streamable HTTP on localhost) |
+| `style` | Light and dark palettes, spacing |
 | `menu` | Native macOS menu bar (File > Open Recent, …) |
 | `fonts` | Platform UI/monospace fonts (`FIGMA_LITE_FONT` / `FIGMA_LITE_MONO_FONT` override) |
 

@@ -11,7 +11,13 @@ use crate::{
 };
 
 /// Translated text, set apart from the design's own text.
-const TRANSLATION_TEXT: Color32 = Color32::from_rgb(0xF5, 0xC2, 0x4C);
+fn translation_color(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(0xF5, 0xC2, 0x4C)
+    } else {
+        Color32::from_rgb(0x9A, 0x67, 0x00)
+    }
+}
 
 pub fn show(ui: &mut Ui, file: &OpenFile, tr: &Translator) {
     egui::ScrollArea::vertical()
@@ -296,7 +302,9 @@ fn node(ui: &mut Ui, doc: &Document, idx: NodeIdx, tr: &Translator) {
                         copy_button(ui, "Copy translation", t.to_owned());
                     });
                     let shown: String = t.chars().take(600).collect();
-                    ui.add(egui::Label::new(RichText::new(shown).color(TRANSLATION_TEXT)).wrap());
+                    ui.add(
+                        egui::Label::new(RichText::new(shown).color(translation_color(ui))).wrap(),
+                    );
                 }
             }
             if arr(m, "characterStyleOverrides")
