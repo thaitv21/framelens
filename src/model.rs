@@ -17,6 +17,16 @@ use serde_json::{Map, Value, value::RawValue};
 
 pub type NodeIdx = usize;
 
+/// Auto layout direction of a frame (`layoutMode`).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum LayoutDir {
+    #[default]
+    None,
+    Horizontal,
+    Vertical,
+    Grid,
+}
+
 /// A node's parsed properties.
 pub type Props = Arc<Map<String, Value>>;
 
@@ -36,6 +46,7 @@ pub struct Node {
     pub children: Vec<NodeIdx>,
     /// `layoutMode` is `HORIZONTAL`, `VERTICAL` or `GRID`.
     pub auto_layout: bool,
+    pub layout: LayoutDir,
     /// `layoutPositioning: ABSOLUTE` (outside its auto layout parent's flow).
     pub absolute: bool,
     /// `characters` of a `TEXT` node (kept apart for translation).
@@ -417,8 +428,13 @@ impl<'de> Visitor<'de> for NodeSeed<'_> {
                         .and_then(parse_rect);
                 }
                 "layoutMode" => {
-                    n.auto_layout =
-                        matches!(json_str(text).as_str(), "HORIZONTAL" | "VERTICAL" | "GRID");
+                    n.layout = match json_str(text).as_str() {
+                        "HORIZONTAL" => LayoutDir::Horizontal,
+                        "VERTICAL" => LayoutDir::Vertical,
+                        "GRID" => LayoutDir::Grid,
+                        _ => LayoutDir::None,
+                    };
+                    n.auto_layout = n.layout != LayoutDir::None;
                 }
                 "layoutPositioning" => n.absolute = json_str(text) == "ABSOLUTE",
                 "characters" => n.text = Some(json_str(text).into_boxed_str()),
@@ -592,6 +608,7 @@ pub(crate) mod tests {
         assert_eq!(frame, 2, "frame keeps its index");
         assert_eq!(d.props(frame)["layoutMode"], "VERTICAL");
         assert!(d.nodes[frame].auto_layout);
+        assert_eq!(d.nodes[frame].layout, LayoutDir::Vertical);
         let child = d.by_id["1:2"];
         assert_eq!(d.nodes[frame].children, vec![child]);
         assert_eq!(d.nodes[child].parent, Some(frame));

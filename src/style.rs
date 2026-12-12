@@ -4,6 +4,17 @@
 use egui::{Color32, CornerRadius, Shadow, Stroke, Theme, Visuals, vec2};
 
 pub const ACCENT: Color32 = Color32::from_rgb(0x0D, 0x99, 0xFF);
+/// Figma's component purple, and a lighter one readable on dark panels.
+pub const COMPONENT: Color32 = Color32::from_rgb(0x97, 0x47, 0xFF);
+pub const COMPONENT_DARK: Color32 = Color32::from_rgb(0xB5, 0x87, 0xFF);
+
+pub fn component_color(v: &Visuals) -> Color32 {
+    if v.dark_mode {
+        COMPONENT_DARK
+    } else {
+        COMPONENT
+    }
+}
 
 pub fn install(ctx: &egui::Context) {
     ctx.set_visuals_of(Theme::Dark, dark());

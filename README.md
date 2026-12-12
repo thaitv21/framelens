@@ -79,6 +79,30 @@ The counter in the status bar ("API calls this month") is tracked locally by thi
 | ⇧T | Toggle translations |
 | Esc | Select parent |
 
+## Layer panel
+
+- **Pages** at the top: the current page is ticked, divider pages (`----`) are drawn as lines, and for large files a
+  hollow dot marks pages whose layers are not loaded yet. Click the header to fold the list into the current page's
+  name; drag its lower edge to resize it.
+- **Layers** below, one 24 px row per layer on a fixed grid (chevron, icon, name), so names line up at every depth and
+  long names end in "…" (full name on hover). Icons show the node type, auto layout direction (rows / columns / grid)
+  and components in purple; hidden layers are dimmed with an eye-off mark.
+- The selection fills its row and shades its children; when it is inside a collapsed layer, that layer is shaded.
+  Hovering a layer on the canvas outlines its row.
+- **Find** (⌘F): layers of the current page whose name (or its translation) contains the text, with the match
+  highlighted and the two parent names for context; a node id such as `12:34` jumps straight to it. Esc clears.
+- Buttons: **Collapse all** and **Reveal selection**. Alt+click a chevron to open or close a whole subtree.
+
+| Key (after clicking a layer) | Action |
+|---|---|
+| ↑ / ↓, Home / End | Previous / next, first / last layer |
+| → / ← | Expand, go to first child / collapse, go to parent |
+| ⌥→ / ⌥← | Expand / collapse the whole subtree |
+| Enter | Zoom to the layer |
+
+The tree is virtualized and cached: only visible rows are drawn, and the row list is rebuilt only when expansion,
+the page or the loaded layers change, so pages with 100k+ layers stay smooth.
+
 ## Translation
 
 Designs are often written in the designer's language. **View > Translate Text** (or ⇧T on the canvas) shows layer

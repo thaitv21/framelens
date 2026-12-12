@@ -56,7 +56,12 @@ pub struct OpenFile {
     pub page: NodeIdx,
     pub selected: Option<NodeIdx>,
     pub hovered: Option<NodeIdx>,
+    /// The layer under the pointer on the canvas (outlined in the layer tree).
+    pub canvas_hovered: Option<NodeIdx>,
     pub expanded: HashSet<NodeIdx>,
+    /// Bumped on every change to `expanded` (the layer panel caches its rows).
+    pub expanded_rev: u64,
+    pub layers: layers::LayerPanel,
     pub scroll_to_selected: bool,
     pub views: HashMap<NodeIdx, View>,
     pub fit_request: Option<egui::Rect>,
@@ -74,7 +79,10 @@ impl OpenFile {
             meta,
             selected: None,
             hovered: None,
+            canvas_hovered: None,
             expanded: HashSet::new(),
+            expanded_rev: 0,
+            layers: Default::default(),
             scroll_to_selected: false,
             views: HashMap::new(),
             fit_request: None,
@@ -698,6 +706,7 @@ impl App {
                 .iter()
                 .filter_map(|&e| file.doc.by_id.get(&id_of(e)).copied())
                 .collect();
+            file.layers.carry_over(&prev.layers);
             // Other pages may still be fetching; keep their state.
             for (from, to) in [
                 (&prev.page_render, &mut file.page_render),
@@ -773,6 +782,7 @@ impl App {
                 if let (Some(n), true) = (node, reveal) {
                     let ancestors: Vec<_> = file.doc.ancestors(n).collect();
                     file.expanded.extend(ancestors);
+                    file.expanded_rev += 1;
                     file.scroll_to_selected = true;
                     if let Some(p) = file.doc.page_of(n) {
                         self.apply(Action::SetPage(p));
@@ -1276,11 +1286,17 @@ impl eframe::App for App {
         let mut actions = Vec::new();
         if let Some(file) = &mut self.file {
             file.hovered = None;
+            let canvas_hover = file.canvas_hovered;
             egui::Panel::left("layers")
                 .resizable(true)
                 .default_size(260.0)
+                .size_range(200.0..=480.0)
+                .frame(
+                    egui::Frame::side_top_panel(ui.style())
+                        .inner_margin(egui::Margin::symmetric(0, 4)),
+                )
                 .show(ui, |ui| {
-                    layers::show(ui, file, &self.translator, &mut actions)
+                    layers::show(ui, file, canvas_hover, &self.translator, &mut actions)
                 });
             egui::Panel::right("inspector")
                 .resizable(true)

@@ -243,6 +243,7 @@ pub fn show(
         page,
         selected,
         hovered,
+        canvas_hovered,
         views,
         fit_request,
         canvas: st,
@@ -346,6 +347,7 @@ pub fn show(
     if resp.contains_pointer() {
         *hovered = hit;
     }
+    *canvas_hovered = if resp.contains_pointer() { hit } else { None };
     if resp.clicked() {
         actions.push(Action::Select {
             node: hit,

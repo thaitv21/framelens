@@ -90,6 +90,8 @@ pub struct Translator {
     failed: HashSet<String>,
     running: bool,
     queue: Vec<String>,
+    /// Bumped whenever what `get` returns may have changed.
+    revision: usize,
     tx: Sender<Update>,
     rx: Receiver<Update>,
     ctx: egui::Context,
@@ -112,6 +114,7 @@ impl Translator {
             failed: HashSet::new(),
             running: false,
             queue: Vec::new(),
+            revision: 0,
             tx,
             rx,
             ctx,
@@ -131,6 +134,7 @@ impl Translator {
 
     pub fn set_enabled(&mut self, on: bool) {
         self.settings.enabled = on;
+        self.revision += 1;
         self.error = None;
         self.save_settings();
     }
@@ -141,6 +145,7 @@ impl Translator {
         }
         self.settings.target = code.to_owned();
         self.map = self.load_map(code);
+        self.revision += 1;
         self.pending.clear();
         self.failed.clear();
         self.queue.clear();
@@ -148,9 +153,15 @@ impl Translator {
         self.save_settings();
     }
 
+    /// Changes whenever translations arrive (to refresh derived views).
+    pub fn revision(&self) -> usize {
+        self.revision
+    }
+
     /// Re-reads the cached translations (e.g. after an import added some).
     pub fn reload(&mut self) {
         self.map = self.load_map(&self.settings.target);
+        self.revision += 1;
         self.failed.clear();
     }
 
@@ -244,6 +255,7 @@ impl Translator {
             }
         }
         if changed {
+            self.revision += 1;
             self.save_map();
         }
     }
