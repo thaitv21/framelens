@@ -9,7 +9,7 @@ use crate::{
     canvas::{self, CanvasState, View},
     config::{self, TokenSource},
     figma_url, fonts, inspector,
-    jobs::{JobEvent, Jobs, Source},
+    jobs::{JobEvent, Jobs, Source, Task},
     layers,
     model::{Document, NodeIdx},
     render::Renderer,
@@ -25,9 +25,12 @@ pub enum Action {
     },
     ZoomTo(NodeIdx),
     RenderPage(NodeIdx),
+    /// Large files: fetch the layers of one page.
+    LoadPage(NodeIdx),
 }
 
-pub enum PageRender {
+/// State of a per-page background task (previews or layers).
+pub enum PageTask {
     Fetching,
     Failed(String),
 }
@@ -44,7 +47,8 @@ pub struct OpenFile {
     pub views: HashMap<NodeIdx, View>,
     pub fit_request: Option<egui::Rect>,
     pub canvas: CanvasState,
-    pub page_render: HashMap<NodeIdx, PageRender>,
+    pub page_render: HashMap<NodeIdx, PageTask>,
+    pub page_load: HashMap<NodeIdx, PageTask>,
 }
 
 impl OpenFile {
@@ -62,6 +66,7 @@ impl OpenFile {
             fit_request: None,
             canvas: CanvasState::default(),
             page_render: HashMap::new(),
+            page_load: HashMap::new(),
         };
         f.refresh_svg_ready(cache);
         f
@@ -116,6 +121,7 @@ impl App {
             eprintln!("figma-lite: {e:#}; falling back to a temporary cache");
             Cache::at(std::env::temp_dir().join("figma-lite-cache")).expect("temporary cache")
         });
+        crate::progress::init_log(cache.root().join("figma-lite.log"));
         let token = config::load_token();
         let recent = cache.recent();
         let mut app = Self {
@@ -191,14 +197,20 @@ impl App {
                 }
                 JobEvent::Failed {
                     file_key,
-                    page_id,
+                    task,
                     error,
                 } => {
-                    if let (Some(f), Some(page_id)) =
-                        (self.file.as_mut().filter(|f| f.key == file_key), page_id)
-                        && let Some(&p) = f.doc.by_id.get(&page_id)
-                    {
-                        f.page_render.insert(p, PageRender::Failed(error.clone()));
+                    if let Some(f) = self.file.as_mut().filter(|f| f.key == file_key) {
+                        let (map, page_id) = match &task {
+                            Task::Open => (None, None),
+                            Task::Render { page_id } => (Some(&mut f.page_render), Some(page_id)),
+                            Task::LoadPage { page_id } => (Some(&mut f.page_load), Some(page_id)),
+                        };
+                        if let (Some(map), Some(&p)) =
+                            (map, page_id.and_then(|id| f.doc.by_id.get(id)))
+                        {
+                            map.insert(p, PageTask::Failed(error.clone()));
+                        }
                     }
                     self.error = Some(error);
                 }
@@ -208,6 +220,8 @@ impl App {
             if let Some(f) = &mut self.file {
                 f.canvas.accept(r);
             }
+            // Tile images are freed once uploaded; give that memory back.
+            crate::mem::request_trim();
         }
     }
 
@@ -233,6 +247,26 @@ impl App {
                 .iter()
                 .filter_map(|&e| file.doc.by_id.get(&id_of(e)).copied())
                 .collect();
+            // Other pages may still be fetching; keep their state.
+            for (from, to) in [
+                (&prev.page_render, &mut file.page_render),
+                (&prev.page_load, &mut file.page_load),
+            ] {
+                for (&p, task) in from {
+                    if let (PageTask::Fetching, Some(&np)) = (task, file.doc.by_id.get(&id_of(p))) {
+                        to.insert(np, PageTask::Fetching);
+                    }
+                }
+            }
+            let loaded: Vec<NodeIdx> = file
+                .page_load
+                .keys()
+                .copied()
+                .filter(|&p| file.doc.page_loaded(p))
+                .collect();
+            for p in loaded {
+                file.page_load.remove(&p);
+            }
             file.refresh_svg_ready(&self.cache);
         }
 
@@ -247,8 +281,15 @@ impl App {
             Source::Network { changed: false } => {
                 "Fetched from Figma: no changes since last fetch.".into()
             }
+            Source::PageLoaded => "Page layers loaded and cached.".into(),
         });
 
+        if file.doc.partial
+            && !matches!(source, Source::PageLoaded)
+            && let Some(n) = &mut self.notice
+        {
+            n.push_str(" Large file: layers are loaded per page.");
+        }
         self.file = Some(file);
         if let Some(idx) = select.and_then(|id| self.file.as_ref()?.doc.by_id.get(&id).copied()) {
             self.apply(Action::Select {
@@ -300,11 +341,31 @@ impl App {
                 if ids.is_empty() {
                     return;
                 }
-                file.page_render.insert(p, PageRender::Fetching);
+                file.page_render.insert(p, PageTask::Fetching);
                 let (key, page_id) = (file.key.clone(), file.doc.nodes[p].id.clone());
                 self.error = None;
                 self.jobs
                     .render_page(self.cache.clone(), self.token(), key, page_id, ids);
+            }
+            Action::LoadPage(p) => {
+                if file.doc.page_loaded(p)
+                    || matches!(file.page_load.get(&p), Some(PageTask::Fetching))
+                {
+                    return;
+                }
+                let ids: Vec<String> = file.doc.nodes[p]
+                    .children
+                    .iter()
+                    .map(|&c| file.doc.nodes[c].id.clone())
+                    .collect();
+                if ids.is_empty() {
+                    return;
+                }
+                file.page_load.insert(p, PageTask::Fetching);
+                let (key, page_id) = (file.key.clone(), file.doc.nodes[p].id.clone());
+                self.error = None;
+                self.jobs
+                    .load_page(self.cache.clone(), self.token(), key, page_id, ids);
             }
         }
     }
@@ -364,6 +425,8 @@ impl App {
         ui.horizontal(|ui| {
             let active = self.jobs.active();
             if !active.is_empty() {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(250));
                 ui.spinner();
                 ui.label(active.join(" · "));
                 ui.separator();

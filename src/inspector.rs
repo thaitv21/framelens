@@ -33,7 +33,8 @@ pub fn show(ui: &mut Ui, file: &OpenFile) {
 
 fn node(ui: &mut Ui, doc: &Document, idx: NodeIdx) {
     let n = &doc.nodes[idx];
-    let m = &n.raw;
+    let props = doc.props(idx);
+    let m = &*props;
     ui.add(egui::Label::new(RichText::new(&n.name).heading()).wrap());
     ui.horizontal(|ui| {
         ui.weak(&n.kind);
@@ -320,7 +321,7 @@ fn node(ui: &mut Ui, doc: &Document, idx: NodeIdx) {
     }
 
     section(ui, "CSS", true, |ui| {
-        let code = css::node_css(n);
+        let code = css::node_css(n, m);
         copy_button(ui, "Copy CSS", code.clone());
         ui.add(egui::Label::new(RichText::new(code).monospace().size(11.5)).wrap());
     });

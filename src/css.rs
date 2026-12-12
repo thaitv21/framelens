@@ -158,8 +158,7 @@ fn effect_shadow(e: &Value) -> Option<String> {
 }
 
 /// Best-effort CSS for the node. Not a layout engine: positions are omitted.
-pub fn node_css(node: &Node) -> String {
-    let m = &node.raw;
+pub fn node_css(node: &Node, m: &Map<String, Value>) -> String {
     let mut out = String::new();
     let mut prop = |k: &str, v: String| {
         let _ = writeln!(out, "{k}: {v};");
@@ -352,9 +351,8 @@ mod tests {
             kind: kind.into(),
             visible: true,
             bbox: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(120.0, 40.0))),
-            parent: None,
-            children: vec![],
-            raw: raw.as_object().unwrap().clone(),
+            props: raw.to_string().into_boxed_str(),
+            ..Node::default()
         }
     }
 
@@ -399,7 +397,7 @@ mod tests {
                               "offset": { "x": 0, "y": 2 }, "color": { "r": 0, "g": 0, "b": 0, "a": 0.25 } }]
             }),
         );
-        let css = node_css(&n);
+        let css = node_css(&n, &n.props());
         for line in [
             "width: 120px;",
             "display: flex;",
@@ -426,7 +424,7 @@ mod tests {
                            "letterSpacing": 0, "textAlignHorizontal": "CENTER", "textCase": "UPPER" }
             }),
         );
-        let css = node_css(&n);
+        let css = node_css(&n, &n.props());
         assert!(css.contains("color: #333333;"));
         assert!(css.contains("font-family: \"Inter\";"));
         assert!(css.contains("font-weight: 600;"));
@@ -461,7 +459,7 @@ mod tests {
                 { "type": "SOLID", "color": { "r": 0, "g": 0, "b": 0, "a": 1 }, "opacity": 0.5 }
             ]}),
         );
-        assert!(node_css(&n).contains(
+        assert!(node_css(&n, &n.props()).contains(
             "background: linear-gradient(rgba(0, 0, 0, 0.5), rgba(0, 0, 0, 0.5)), #FFFFFF;"
         ));
     }

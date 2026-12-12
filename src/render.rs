@@ -6,7 +6,6 @@
 
 use std::{
     collections::{HashMap, VecDeque},
-    fs,
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex,
@@ -19,9 +18,13 @@ use std::{
 use egui::{ColorImage, Rect};
 use resvg::{tiny_skia, usvg};
 
-use crate::model::NodeIdx;
+use crate::{cache, model::NodeIdx};
 
-const MAX_PARSED_TREES: usize = 48;
+/// Parsed SVG trees are kept while their total source size stays under this.
+/// A parsed tree takes about twice the memory of its SVG text, so this bounds
+/// the cache to a predictable amount however many frames a page has. Rendered
+/// tiles stay on the GPU, so trees are only needed again for sharper tiles.
+const PARSED_TREES_BUDGET: usize = 32 << 20;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TileKind {
@@ -58,7 +61,7 @@ pub struct Rendered {
 struct Shared {
     queue: Mutex<VecDeque<Request>>,
     wake: Condvar,
-    trees: Mutex<HashMap<PathBuf, Arc<usvg::Tree>>>,
+    trees: Mutex<TreeCache>,
     shutdown: AtomicBool,
 }
 
@@ -153,11 +156,64 @@ fn worker(shared: &Shared, tx: &Sender<Rendered>, ctx: &egui::Context) {
     }
 }
 
+/// Least-recently-used parsed SVGs, bounded by total SVG size.
+#[derive(Default)]
+struct TreeCache {
+    entries: HashMap<PathBuf, CachedTree>,
+    bytes: usize,
+    clock: u64,
+}
+
+struct CachedTree {
+    tree: Arc<usvg::Tree>,
+    bytes: usize,
+    used: u64,
+}
+
+impl TreeCache {
+    fn get(&mut self, path: &PathBuf) -> Option<Arc<usvg::Tree>> {
+        self.clock += 1;
+        let e = self.entries.get_mut(path)?;
+        e.used = self.clock;
+        Some(e.tree.clone())
+    }
+
+    fn insert(&mut self, path: PathBuf, tree: Arc<usvg::Tree>, bytes: usize, budget: usize) {
+        self.clock += 1;
+        if let Some(old) = self.entries.remove(&path) {
+            self.bytes -= old.bytes;
+        }
+        // Evict least recently used trees; the new one always stays.
+        while self.bytes + bytes > budget {
+            let Some(victim) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, e)| e.used)
+                .map(|(p, _)| p.clone())
+            else {
+                break;
+            };
+            if let Some(e) = self.entries.remove(&victim) {
+                self.bytes -= e.bytes;
+            }
+        }
+        self.bytes += bytes;
+        let used = self.clock;
+        self.entries.insert(path, CachedTree { tree, bytes, used });
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+    }
+}
+
 fn tree_for(shared: &Shared, path: &PathBuf) -> Result<Arc<usvg::Tree>, String> {
     if let Some(t) = shared.trees.lock().unwrap().get(path) {
-        return Ok(t.clone());
+        return Ok(t);
     }
-    let data = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let data =
+        cache::read_file(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let tree = usvg::Tree::from_data(
         &data,
         &usvg::Options::default(),
@@ -165,11 +221,12 @@ fn tree_for(shared: &Shared, path: &PathBuf) -> Result<Arc<usvg::Tree>, String> 
     )
     .map_err(|e| format!("invalid SVG: {e}"))?;
     let tree = Arc::new(tree);
-    let mut trees = shared.trees.lock().unwrap();
-    if trees.len() >= MAX_PARSED_TREES {
-        trees.clear();
-    }
-    trees.insert(path.clone(), tree.clone());
+    shared.trees.lock().unwrap().insert(
+        path.clone(),
+        tree.clone(),
+        data.len(),
+        PARSED_TREES_BUDGET,
+    );
     Ok(tree)
 }
 
@@ -214,6 +271,24 @@ mod tests {
             <rect x="0" y="0" width="50" height="100" fill="#ff0000"/>
             <rect x="50" y="0" width="50" height="100" fill="#0000ff"/></svg>"##;
         usvg::Tree::from_data(svg, &usvg::Options::default(), &usvg::Resolvers::default()).unwrap()
+    }
+
+    #[test]
+    fn tree_cache_evicts_least_recently_used() {
+        let t = Arc::new(tree());
+        let p = |s: &str| PathBuf::from(s);
+        let mut c = TreeCache::default();
+        c.insert(p("a"), t.clone(), 40, 100);
+        c.insert(p("b"), t.clone(), 40, 100);
+        assert!(c.get(&p("a")).is_some()); // `b` is now the oldest
+        c.insert(p("c"), t.clone(), 40, 100);
+        assert!(c.get(&p("b")).is_none());
+        assert!(c.get(&p("a")).is_some() && c.get(&p("c")).is_some());
+        assert_eq!(c.bytes, 80);
+        // Larger than the whole budget: kept alone.
+        c.insert(p("d"), t, 500, 100);
+        assert_eq!(c.entries.len(), 1);
+        assert_eq!(c.bytes, 500);
     }
 
     #[test]

@@ -1,7 +1,6 @@
 //! Padding and gap areas of an auto layout frame, for the canvas overlay.
 
 use egui::{Rect, pos2};
-use serde_json::Value;
 
 use crate::{
     css::{f, s},
@@ -21,18 +20,19 @@ pub struct Spacing {
 }
 
 pub fn is_auto_layout(doc: &Document, idx: NodeIdx) -> bool {
-    matches!(
-        s(&doc.nodes[idx].raw, "layoutMode"),
-        Some("HORIZONTAL" | "VERTICAL" | "GRID")
-    )
+    doc.nodes[idx].auto_layout
 }
 
 /// Padding bands and the measured gaps between in-flow children of an auto
 /// layout frame (canvas coordinates). `None` if the node has no auto layout.
 pub fn spacing(doc: &Document, idx: NodeIdx) -> Option<Spacing> {
     let n = &doc.nodes[idx];
-    let m = &n.raw;
-    let mode = s(m, "layoutMode").filter(|_| is_auto_layout(doc, idx))?;
+    if !n.auto_layout {
+        return None;
+    }
+    let props = doc.props(idx);
+    let m = &*props;
+    let mode = s(m, "layoutMode")?;
     let b = n.bbox?;
     let pad = |k| f(m, k).unwrap_or(0.0) as f32;
     let (pt, pr, pb, pl) = (
@@ -82,9 +82,7 @@ pub fn spacing(doc: &Document, idx: NodeIdx) -> Option<Spacing> {
         .children
         .iter()
         .map(|&c| &doc.nodes[c])
-        .filter(|c| {
-            c.visible && c.raw.get("layoutPositioning").and_then(Value::as_str) != Some("ABSOLUTE")
-        })
+        .filter(|c| c.visible && !c.absolute)
         .filter_map(|c| c.bbox)
         .collect();
     if !wrap {
@@ -145,7 +143,7 @@ fn overlaps(a0: f32, a1: f32, b0: f32, b1: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn bbox(x: f32, y: f32, w: f32, h: f32) -> Value {
         json!({ "x": x, "y": y, "width": w, "height": h })

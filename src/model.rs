@@ -1,14 +1,29 @@
 //! In-memory document: the Figma file JSON flattened into an arena of nodes.
 
-use std::collections::HashMap;
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    fmt,
+    sync::{Arc, Mutex},
+};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use egui::{Pos2, Rect, pos2, vec2};
-use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde::{
+    Deserialize,
+    de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor},
+};
+use serde_json::{Map, Value, value::RawValue};
 
 pub type NodeIdx = usize;
 
+/// A node's parsed properties.
+pub type Props = Arc<Map<String, Value>>;
+
+/// Parsed property maps kept around for the inspector, overlays and canvas.
+const PROPS_CACHE: usize = 16;
+
+#[derive(Default)]
 pub struct Node {
     pub id: String,
     pub name: String,
@@ -19,8 +34,23 @@ pub struct Node {
     pub bbox: Option<Rect>,
     pub parent: Option<NodeIdx>,
     pub children: Vec<NodeIdx>,
-    /// Every property of the node except `children`.
-    pub raw: Map<String, Value>,
+    /// `layoutMode` is `HORIZONTAL`, `VERTICAL` or `GRID`.
+    pub auto_layout: bool,
+    /// `layoutPositioning: ABSOLUTE` (outside its auto layout parent's flow).
+    pub absolute: bool,
+    /// Every property except `children`, as compact JSON object text.
+    ///
+    /// Parsed `serde_json::Value` trees take about ten times the memory of the
+    /// JSON itself, and large files hold hundreds of thousands of nodes, so
+    /// properties are parsed only when needed: see [`Document::props`].
+    pub(crate) props: Box<str>,
+}
+
+impl Node {
+    /// Parses the node's properties.
+    pub fn props(&self) -> Map<String, Value> {
+        serde_json::from_str(&self.props).unwrap_or_default()
+    }
 }
 
 pub struct Document {
@@ -35,6 +65,11 @@ pub struct Document {
     pub styles: HashMap<String, String>,
     /// Component id -> component name.
     pub components: HashMap<String, String>,
+    /// Built from a skeleton: only pages in `loaded_pages` have their layers.
+    pub partial: bool,
+    pub loaded_pages: HashSet<NodeIdx>,
+    /// Recently parsed property maps, most recent last.
+    props_cache: Mutex<Vec<(NodeIdx, Props)>>,
 }
 
 impl Document {
@@ -43,32 +78,25 @@ impl Document {
     /// Deeply nested files exceed serde_json's default recursion limit, so it is
     /// disabled; callers parse on a thread with a large stack.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let mut de = serde_json::Deserializer::from_slice(bytes);
-        de.disable_recursion_limit();
-        let value = Value::deserialize(&mut de).context("invalid JSON in Figma file")?;
-        de.end().context("trailing data after Figma file JSON")?;
-        Self::from_value(value)
-    }
-
-    pub fn from_value(value: Value) -> Result<Self> {
-        let Value::Object(mut top) = value else {
-            bail!("unexpected Figma file response (not an object)");
-        };
-        let document = top
-            .remove("document")
-            .context("Figma file response has no `document`")?;
-
+        let p = parse_file(bytes).context("invalid JSON in Figma file")?;
+        let root = p.root.context("Figma file response has no `document`")?;
         let mut doc = Document {
-            name: str_of(&top, "name"),
-            version: str_of(&top, "version"),
-            last_modified: str_of(&top, "lastModified"),
-            nodes: Vec::new(),
+            name: p.name,
+            version: p.version,
+            last_modified: p.last_modified,
+            nodes: p.nodes,
             by_id: HashMap::new(),
             pages: Vec::new(),
-            styles: name_map(top.get("styles")),
-            components: name_map(top.get("components")),
+            styles: p.styles,
+            components: p.components,
+            partial: false,
+            loaded_pages: HashSet::new(),
+            props_cache: Mutex::default(),
         };
-        let root = doc.push(document, None);
+        doc.by_id.reserve(doc.nodes.len());
+        for (i, n) in doc.nodes.iter().enumerate() {
+            doc.by_id.insert(n.id.clone(), i);
+        }
         doc.pages = doc.nodes[root]
             .children
             .iter()
@@ -76,38 +104,108 @@ impl Document {
             .filter(|&i| doc.nodes[i].kind == "CANVAS")
             .collect();
         if doc.pages.is_empty() {
-            bail!("Figma file has no pages");
+            anyhow::bail!("Figma file has no pages");
         }
         Ok(doc)
     }
 
-    fn push(&mut self, value: Value, parent: Option<NodeIdx>) -> NodeIdx {
-        let mut raw = match value {
-            Value::Object(m) => m,
-            _ => Map::new(),
-        };
-        let children = match raw.remove("children") {
-            Some(Value::Array(a)) => a,
-            _ => Vec::new(),
-        };
-        let idx = self.nodes.len();
-        let node = Node {
-            id: str_of(&raw, "id"),
-            name: str_of(&raw, "name"),
-            kind: str_of(&raw, "type"),
-            visible: raw.get("visible").and_then(Value::as_bool).unwrap_or(true),
-            bbox: raw.get("absoluteBoundingBox").and_then(parse_rect),
-            parent,
-            children: Vec::with_capacity(children.len()),
-            raw,
-        };
-        self.by_id.insert(node.id.clone(), idx);
-        self.nodes.push(node);
-        for child in children {
-            let c = self.push(child, Some(idx));
-            self.nodes[idx].children.push(c);
+    #[cfg(test)]
+    pub fn from_value(value: Value) -> Result<Self> {
+        Self::parse(&serde_json::to_vec(&value)?)
+    }
+
+    /// The properties of a node, parsed on first use and briefly cached.
+    pub fn props(&self, idx: NodeIdx) -> Props {
+        let mut cache = self.props_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = cache.iter().position(|(i, _)| *i == idx) {
+            let hit = cache.remove(pos);
+            let props = hit.1.clone();
+            cache.push(hit);
+            return props;
         }
-        idx
+        let props = Arc::new(self.nodes[idx].props());
+        if cache.len() >= PROPS_CACHE {
+            cache.remove(0);
+        }
+        cache.push((idx, props.clone()));
+        props
+    }
+
+    /// Whether the layers of `page` are available (always, unless partial).
+    pub fn page_loaded(&self, page: NodeIdx) -> bool {
+        !self.partial || self.loaded_pages.contains(&page)
+    }
+
+    /// Adds a `GET /v1/files/:key?ids=…` response to a skeleton document: the
+    /// listed top-level nodes get their full properties and subtrees.
+    pub fn graft(&mut self, bytes: &[u8]) -> Result<()> {
+        let mut p = parse_file(bytes).context("invalid page JSON")?;
+        self.styles.extend(p.styles.drain());
+        self.components.extend(p.components.drain());
+        self.props_cache
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        let Some(root) = p.root else {
+            return Ok(());
+        };
+        self.nodes.reserve(p.nodes.len());
+        let canvases = std::mem::take(&mut p.nodes[root].children);
+        for c in canvases {
+            let Some(&page) = self.by_id.get(&p.nodes[c].id) else {
+                continue;
+            };
+            self.loaded_pages.insert(page);
+            for t in std::mem::take(&mut p.nodes[c].children) {
+                match self.by_id.get(&p.nodes[t].id).copied() {
+                    // A skeleton node: replace it in place, keeping its index.
+                    Some(idx) => {
+                        let parent = self.nodes[idx].parent.unwrap_or(page);
+                        self.adopt(&mut p.nodes, t, parent, Some(idx));
+                    }
+                    None => {
+                        let idx = self.adopt(&mut p.nodes, t, page, None);
+                        self.nodes[page].children.push(idx);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Moves the subtree rooted at `from[root]` into this document under
+    /// `parent`, either into slot `into` or appended. Returns its index.
+    fn adopt(
+        &mut self,
+        from: &mut [Node],
+        root: NodeIdx,
+        parent: NodeIdx,
+        into: Option<NodeIdx>,
+    ) -> NodeIdx {
+        let top = match into {
+            Some(i) => i,
+            None => {
+                self.nodes.push(Node::default());
+                self.nodes.len() - 1
+            }
+        };
+        // Iterative: page subtrees can be very deep.
+        let mut stack = vec![(root, parent, top)];
+        while let Some((src, parent, dst)) = stack.pop() {
+            let mut node = std::mem::take(&mut from[src]);
+            node.parent = Some(parent);
+            let kids = std::mem::take(&mut node.children);
+            let first = self.nodes.len();
+            self.nodes
+                .extend(std::iter::repeat_with(Node::default).take(kids.len()));
+            node.children = (first..first + kids.len()).collect();
+            self.by_id.insert(node.id.clone(), dst);
+            self.nodes[dst] = node;
+            for (i, k) in kids.into_iter().enumerate() {
+                stack.push((k, dst, first + i));
+            }
+        }
+        top
     }
 
     /// The page (`CANVAS`) that contains `idx`.
@@ -162,29 +260,216 @@ impl Document {
     }
 }
 
-fn str_of(m: &Map<String, Value>, key: &str) -> String {
-    m.get(key)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
+/// A Figma file (or `?ids=` response) flattened into a node arena.
+#[derive(Default)]
+struct Parsed {
+    name: String,
+    version: String,
+    last_modified: String,
+    styles: HashMap<String, String>,
+    components: HashMap<String, String>,
+    nodes: Vec<Node>,
+    root: Option<NodeIdx>,
 }
 
-fn name_map(v: Option<&Value>) -> HashMap<String, String> {
-    v.and_then(Value::as_object)
-        .map(|m| {
-            m.iter()
-                .map(|(id, v)| {
-                    (
-                        id.clone(),
-                        v.get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or(id)
-                            .to_owned(),
-                    )
-                })
-                .collect()
+/// Streams the JSON straight into the arena: no `Value` tree of the whole
+/// file is ever built, which keeps peak memory near the size of the input.
+fn parse_file(bytes: &[u8]) -> Result<Parsed> {
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    de.disable_recursion_limit();
+    let mut parsed = Parsed::default();
+    FileSeed(&mut parsed).deserialize(&mut de)?;
+    de.end().context("trailing data after JSON")?;
+    Ok(parsed)
+}
+
+/// An object key, borrowed from the input when it has no escapes.
+struct Key<'de>(Cow<'de, str>);
+
+impl<'de> Deserialize<'de> for Key<'de> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Key<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a string key")
+            }
+            fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Key<'de>, E> {
+                Ok(Key(Cow::Borrowed(v)))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Key<'de>, E> {
+                Ok(Key(Cow::Owned(v.to_owned())))
+            }
+            fn visit_string<E>(self, v: String) -> Result<Key<'de>, E> {
+                Ok(Key(Cow::Owned(v)))
+            }
+        }
+        d.deserialize_str(V)
+    }
+}
+
+#[derive(Deserialize)]
+struct Named {
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// `{ id: { name, … } }` -> id -> name (the id when unnamed).
+fn name_map(m: Option<HashMap<String, Named>>) -> HashMap<String, String> {
+    m.unwrap_or_default()
+        .into_iter()
+        .map(|(id, n)| {
+            let name = n.name.unwrap_or_else(|| id.clone());
+            (id, name)
         })
-        .unwrap_or_default()
+        .collect()
+}
+
+struct FileSeed<'a>(&'a mut Parsed);
+
+impl<'de> DeserializeSeed<'de> for FileSeed<'_> {
+    type Value = ();
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        d.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for FileSeed<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a Figma file object")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let p = self.0;
+        while let Some(Key(key)) = map.next_key()? {
+            match &*key {
+                "document" => {
+                    p.root = Some(map.next_value_seed(NodeSeed {
+                        nodes: &mut p.nodes,
+                        parent: None,
+                    })?);
+                }
+                "name" => p.name = map.next_value::<Option<String>>()?.unwrap_or_default(),
+                "version" => p.version = map.next_value::<Option<String>>()?.unwrap_or_default(),
+                "lastModified" => {
+                    p.last_modified = map.next_value::<Option<String>>()?.unwrap_or_default();
+                }
+                "styles" => p.styles = name_map(map.next_value()?),
+                "components" => p.components = name_map(map.next_value()?),
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One node object: pushed to the arena before its children (pre-order).
+struct NodeSeed<'a> {
+    nodes: &'a mut Vec<Node>,
+    parent: Option<NodeIdx>,
+}
+
+impl<'de> DeserializeSeed<'de> for NodeSeed<'_> {
+    type Value = NodeIdx;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<NodeIdx, D::Error> {
+        d.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for NodeSeed<'_> {
+    type Value = NodeIdx;
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a Figma node object")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<NodeIdx, A::Error> {
+        let idx = self.nodes.len();
+        self.nodes.push(Node {
+            visible: true,
+            parent: self.parent,
+            ..Node::default()
+        });
+        let mut props = String::from("{");
+        let mut children = Vec::new();
+        while let Some(Key(key)) = map.next_key()? {
+            if key == "children" {
+                children = map.next_value_seed(ChildrenSeed {
+                    nodes: &mut *self.nodes,
+                    parent: idx,
+                })?;
+                continue;
+            }
+            let raw: &'de RawValue = map.next_value()?;
+            let text = raw.get();
+            let n = &mut self.nodes[idx];
+            match &*key {
+                "id" => n.id = json_str(text),
+                "name" => n.name = json_str(text),
+                "type" => n.kind = json_str(text),
+                "visible" => n.visible = text != "false",
+                "absoluteBoundingBox" => {
+                    n.bbox = serde_json::from_str::<Value>(text)
+                        .ok()
+                        .as_ref()
+                        .and_then(parse_rect);
+                }
+                "layoutMode" => {
+                    n.auto_layout =
+                        matches!(json_str(text).as_str(), "HORIZONTAL" | "VERTICAL" | "GRID");
+                }
+                "layoutPositioning" => n.absolute = json_str(text) == "ABSOLUTE",
+                _ => {}
+            }
+            if props.len() > 1 {
+                props.push(',');
+            }
+            props.push_str(&serde_json::to_string(&*key).unwrap_or_default());
+            props.push(':');
+            props.push_str(text);
+        }
+        props.push('}');
+        let n = &mut self.nodes[idx];
+        n.props = props.into_boxed_str();
+        n.children = children;
+        Ok(idx)
+    }
+}
+
+struct ChildrenSeed<'a> {
+    nodes: &'a mut Vec<Node>,
+    parent: NodeIdx,
+}
+
+impl<'de> DeserializeSeed<'de> for ChildrenSeed<'_> {
+    type Value = Vec<NodeIdx>;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Vec<NodeIdx>, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ChildrenSeed<'_> {
+    type Value = Vec<NodeIdx>;
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("an array of nodes")
+    }
+    fn visit_unit<E>(self) -> Result<Vec<NodeIdx>, E> {
+        Ok(Vec::new())
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<NodeIdx>, A::Error> {
+        let mut out = Vec::new();
+        while let Some(c) = seq.next_element_seed(NodeSeed {
+            nodes: &mut *self.nodes,
+            parent: Some(self.parent),
+        })? {
+            out.push(c);
+        }
+        Ok(out)
+    }
+}
+
+fn json_str(text: &str) -> String {
+    serde_json::from_str(text).unwrap_or_default()
 }
 
 fn parse_rect(v: &Value) -> Option<Rect> {
@@ -239,7 +524,8 @@ pub(crate) mod tests {
         assert_eq!(d.nodes.len(), 6);
         let boxi = d.by_id["1:3"];
         assert_eq!(d.page_of(boxi), Some(d.pages[0]));
-        assert!(!d.nodes[boxi].raw.contains_key("children"));
+        assert!(!d.props(boxi).contains_key("children"));
+        assert!(d.nodes[d.by_id["1:1"]].children.len() == 2);
         assert_eq!(d.styles["S:1"], "Brand/Primary");
     }
 
@@ -262,6 +548,53 @@ pub(crate) mod tests {
             d.nodes[d.by_id["1:1"]].bbox
         );
         assert_eq!(d.reference_bounds(d.by_id["1:1"]), None);
+    }
+
+    #[test]
+    fn graft_fills_skeleton_pages() {
+        // Skeleton: pages and top-level frames without children (depth=2).
+        let mut d = Document::from_value(json!({
+            "name": "big", "version": "7",
+            "document": { "id": "0:0", "type": "DOCUMENT", "children": [
+                { "id": "0:1", "name": "A", "type": "CANVAS", "children": [
+                    { "id": "1:1", "name": "Frame", "type": "FRAME",
+                      "absoluteBoundingBox": { "x": 0, "y": 0, "width": 100, "height": 100 } }
+                ]},
+                { "id": "0:2", "name": "B", "type": "CANVAS", "children": [] }
+            ]}
+        }))
+        .unwrap();
+        d.partial = true;
+        let a = d.by_id["0:1"];
+        assert!(!d.page_loaded(a));
+
+        let chunk = json!({
+            "styles": { "S:9": { "name": "Text/Body" } },
+            "document": { "id": "0:0", "type": "DOCUMENT", "children": [
+                { "id": "0:1", "type": "CANVAS", "children": [
+                    { "id": "1:1", "name": "Frame", "type": "FRAME", "layoutMode": "VERTICAL",
+                      "absoluteBoundingBox": { "x": 0, "y": 0, "width": 100, "height": 100 },
+                      "children": [
+                        { "id": "1:2", "name": "Child", "type": "TEXT",
+                          "absoluteBoundingBox": { "x": 10, "y": 10, "width": 20, "height": 20 } }
+                      ] }
+                ]}
+            ]}
+        });
+        d.graft(&serde_json::to_vec(&chunk).unwrap()).unwrap();
+
+        assert!(d.page_loaded(a));
+        assert!(!d.page_loaded(d.by_id["0:2"]));
+        let frame = d.by_id["1:1"];
+        assert_eq!(frame, 2, "frame keeps its index");
+        assert_eq!(d.props(frame)["layoutMode"], "VERTICAL");
+        assert!(d.nodes[frame].auto_layout);
+        let child = d.by_id["1:2"];
+        assert_eq!(d.nodes[frame].children, vec![child]);
+        assert_eq!(d.nodes[child].parent, Some(frame));
+        assert_eq!(d.page_of(child), Some(a));
+        assert_eq!(d.hit_test(a, pos2(15.0, 15.0)), Some(child));
+        assert_eq!(d.styles["S:9"], "Text/Body");
     }
 
     #[test]

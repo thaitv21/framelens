@@ -11,7 +11,7 @@ use egui::{
 };
 
 use crate::{
-    app::{Action, OpenFile, PageRender},
+    app::{Action, OpenFile, PageTask},
     cache::Cache,
     css::{Rgba, num},
     measure,
@@ -238,6 +238,7 @@ pub fn show(
         fit_request,
         canvas: st,
         page_render,
+        page_load,
         ..
     } = file;
     let page = *page;
@@ -343,8 +344,8 @@ pub fn show(
     }
 
     // --- frames ---------------------------------------------------------
-    let bg = doc.nodes[page]
-        .raw
+    let bg = doc
+        .props(page)
         .get("backgroundColor")
         .and_then(Rgba::from_value)
         .map_or(Color32::from_gray(0xF5), |c| {
@@ -546,31 +547,63 @@ pub fn show(
             doc.nodes[f].visible && doc.nodes[f].bbox.is_some() && !st.svg_ready.contains(&f)
         })
         .count();
-    if missing > 0 {
-        egui::Area::new(egui::Id::unique(("page-render", page)))
+    let layers_missing = !doc.page_loaded(page) && !doc.nodes[page].children.is_empty();
+    if missing > 0 || layers_missing {
+        egui::Area::new(egui::Id::unique(("page-tasks", page)))
             .fixed_pos(pos2(canvas.center().x, canvas.top() + 12.0))
             .pivot(Align2::CENTER_TOP)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| match page_render.get(&page) {
-                        Some(PageRender::Fetching) => {
-                            ui.spinner();
-                            ui.label("Rendering page previews…");
-                        }
-                        state => {
-                            if let Some(PageRender::Failed(e)) = state {
-                                ui.colored_label(REDLINE, "Render failed").on_hover_text(e);
-                            } else {
-                                ui.label(format!("{missing} frame(s) have no preview yet. Inspecting works without them."));
-                            }
-                            if ui.button("Render previews (1 API call)").clicked() {
-                                actions.push(Action::RenderPage(page));
-                            }
-                        }
-                    });
+                    if layers_missing {
+                        task_row(
+                            ui,
+                            page_load.get(&page),
+                            "Large file: this page's layers are not loaded yet.",
+                            "Loading page layers…",
+                            "Load layers (1+ API call)",
+                            || actions.push(Action::LoadPage(page)),
+                        );
+                    }
+                    if missing > 0 {
+                        task_row(
+                            ui,
+                            page_render.get(&page),
+                            &format!("{missing} frame(s) have no preview yet. Inspecting works without them."),
+                            "Rendering page previews…",
+                            "Render previews (1 API call)",
+                            || actions.push(Action::RenderPage(page)),
+                        );
+                    }
                 });
             });
     }
+}
+
+/// One line of the page task popup: a hint and a button, a spinner, or an error.
+fn task_row(
+    ui: &mut Ui,
+    state: Option<&PageTask>,
+    hint: &str,
+    busy: &str,
+    button: &str,
+    mut on_click: impl FnMut(),
+) {
+    ui.horizontal(|ui| match state {
+        Some(PageTask::Fetching) => {
+            ui.spinner();
+            ui.label(busy);
+        }
+        state => {
+            if let Some(PageTask::Failed(e)) = state {
+                ui.colored_label(REDLINE, "Failed").on_hover_text(e);
+            } else {
+                ui.label(hint);
+            }
+            if ui.button(button).clicked() {
+                on_click();
+            }
+        }
+    });
 }
 
 /// Outlines of a frame's descendants, so a page is usable before its previews exist.

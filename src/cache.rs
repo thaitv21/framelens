@@ -1,14 +1,20 @@
 //! On-disk cache: one folder per Figma file holding the file JSON, its metadata
 //! and SVG renders of top-level frames. Also counts API calls per month.
+//!
+//! JSON and SVG compress about tenfold, so they are stored gzipped
+//! (`.json.gz`, `.svgz`). Caches written uncompressed by older builds are
+//! converted in place by [`Cache::migrate`], without new API calls.
 
 use std::{
     fs,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result};
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize};
 
 use crate::config;
@@ -21,6 +27,10 @@ pub struct Meta {
     pub last_modified: String,
     /// Unix seconds of the last successful fetch.
     pub fetched_at: u64,
+    /// Too large for one request: `document.json` is a skeleton (pages and
+    /// top-level nodes) and page layers are cached separately as chunks.
+    #[serde(default)]
+    pub partial: bool,
 }
 
 #[derive(Clone)]
@@ -55,7 +65,6 @@ impl Cache {
         Ok(Self { root })
     }
 
-    #[cfg(test)]
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -64,8 +73,54 @@ impl Cache {
         self.root.join("files").join(key)
     }
 
-    pub fn document_path(&self, key: &str) -> PathBuf {
-        self.file_dir(key).join("document.json")
+    fn document_path(&self, key: &str) -> PathBuf {
+        self.file_dir(key).join("document.json.gz")
+    }
+
+    pub fn has_document(&self, key: &str) -> bool {
+        self.document_path(key).exists() || self.file_dir(key).join("document.json").exists()
+    }
+
+    /// The cached file JSON, decompressed.
+    pub fn read_document(&self, key: &str) -> Result<Vec<u8>> {
+        let path = self.document_path(key);
+        let path = if path.exists() {
+            path
+        } else {
+            self.file_dir(key).join("document.json")
+        };
+        read_file(&path).with_context(|| format!("cannot read {}", path.display()))
+    }
+
+    /// Compresses files cached uncompressed by older builds. Returns whether
+    /// there was anything to convert.
+    pub fn migrate(&self, key: &str) -> Result<bool> {
+        let mut legacy = Vec::new();
+        let doc = self.file_dir(key).join("document.json");
+        if doc.exists() {
+            legacy.push((doc, self.document_path(key)));
+        }
+        for (dir, from, to) in [
+            (self.pages_dir(key), "json", "json.gz"),
+            (self.svg_dir(key), "svg", "svgz"),
+        ] {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for p in entries.flatten().map(|e| e.path()) {
+                if p.extension().is_some_and(|x| x == from) {
+                    let target = p.with_extension(to);
+                    legacy.push((p, target));
+                }
+            }
+        }
+        for (from, to) in &legacy {
+            let bytes =
+                fs::read(from).with_context(|| format!("cannot read {}", from.display()))?;
+            atomic_write(to, &gzip(&bytes)?)?;
+            fs::remove_file(from)?;
+        }
+        Ok(!legacy.is_empty())
     }
 
     fn meta_path(&self, key: &str) -> PathBuf {
@@ -76,9 +131,63 @@ impl Cache {
         self.file_dir(key).join("svg")
     }
 
+    fn pages_dir(&self, key: &str) -> PathBuf {
+        self.file_dir(key).join("pages")
+    }
+
+    fn chunk_prefix(page_id: &str) -> String {
+        format!("{}~", file_name_for(page_id))
+    }
+
+    /// Saves part `n` of a page's layers (a `GET /v1/files/:key?ids=…` response).
+    pub fn write_page_chunk(&self, key: &str, page_id: &str, n: usize, bytes: &[u8]) -> Result<()> {
+        let dir = self.pages_dir(key);
+        fs::create_dir_all(&dir)?;
+        atomic_write(
+            &dir.join(format!("{}{n}.json.gz", Self::chunk_prefix(page_id))),
+            &gzip(bytes)?,
+        )
+    }
+
+    /// All cached page chunks of a file, read one at a time so only one
+    /// (possibly 100+ MB) chunk is in memory at once.
+    pub fn read_page_chunks(&self, key: &str) -> impl Iterator<Item = Vec<u8>> {
+        let mut paths: Vec<PathBuf> = fs::read_dir(self.pages_dir(key))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                let name = p.to_string_lossy();
+                name.ends_with(".json") || name.ends_with(".json.gz")
+            })
+            .collect();
+        paths.sort();
+        paths.into_iter().filter_map(|p| read_file(&p).ok())
+    }
+
+    /// Removes the chunks of one page, or of every page when `page_id` is `None`.
+    pub fn clear_page_chunks(&self, key: &str, page_id: Option<&str>) -> Result<()> {
+        let dir = self.pages_dir(key);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return Ok(());
+        };
+        let prefix = page_id.map(Self::chunk_prefix);
+        for e in entries.flatten() {
+            let name = e.file_name();
+            if prefix
+                .as_deref()
+                .is_none_or(|p| name.to_string_lossy().starts_with(p))
+            {
+                fs::remove_file(e.path())?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn svg_path(&self, key: &str, node_id: &str) -> PathBuf {
         self.svg_dir(key)
-            .join(format!("{}.svg", file_name_for(node_id)))
+            .join(format!("{}.svgz", file_name_for(node_id)))
     }
 
     pub fn read_meta(&self, key: &str) -> Option<Meta> {
@@ -87,13 +196,17 @@ impl Cache {
 
     pub fn write_document(&self, key: &str, bytes: &[u8], meta: &Meta) -> Result<()> {
         fs::create_dir_all(self.file_dir(key))?;
-        atomic_write(&self.document_path(key), bytes)?;
+        atomic_write(&self.document_path(key), &gzip(bytes)?)?;
+        let legacy = self.file_dir(key).join("document.json");
+        if legacy.exists() {
+            fs::remove_file(legacy)?;
+        }
         atomic_write(&self.meta_path(key), &serde_json::to_vec_pretty(meta)?)
     }
 
     pub fn write_svg(&self, key: &str, node_id: &str, bytes: &[u8]) -> Result<()> {
         fs::create_dir_all(self.svg_dir(key))?;
-        atomic_write(&self.svg_path(key, node_id), bytes)
+        atomic_write(&self.svg_path(key, node_id), &gzip(bytes)?)
     }
 
     pub fn clear_svgs(&self, key: &str) -> Result<()> {
@@ -157,6 +270,29 @@ fn file_name_for(node_id: &str) -> String {
             _ => '_',
         })
         .collect()
+}
+
+/// Fast compression: within ~15% of the default level's ratio at a few times
+/// the speed, which matters for page chunks of 100 MB and more.
+fn gzip(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut e = GzEncoder::new(Vec::with_capacity(bytes.len() / 8), Compression::fast());
+    e.write_all(bytes)?;
+    Ok(e.finish()?)
+}
+
+/// Reads a cached file, decompressing it when it is gzipped.
+pub fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+    let bytes = fs::read(path)?;
+    if !bytes.starts_with(&[0x1f, 0x8b]) {
+        return Ok(bytes);
+    }
+    // The gzip trailer holds the uncompressed size (mod 4 GiB).
+    let size = bytes
+        .last_chunk::<4>()
+        .map_or(0, |t| u32::from_le_bytes(*t) as usize);
+    let mut out = Vec::with_capacity(size.max(bytes.len()));
+    GzDecoder::new(&bytes[..]).read_to_end(&mut out)?;
+    Ok(out)
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -231,14 +367,61 @@ mod tests {
             version: "1".into(),
             last_modified: String::new(),
             fetched_at: 10,
+            partial: false,
         };
         c.write_document("KEY1234567890", b"{}", &meta).unwrap();
+        assert_eq!(c.read_document("KEY1234567890").unwrap(), b"{}");
         c.write_svg("KEY1234567890", "1:2", b"<svg/>").unwrap();
-        assert!(c.svg_path("KEY1234567890", "1:2").exists());
+        let svg = c.svg_path("KEY1234567890", "1:2");
+        assert!(fs::read(&svg).unwrap().starts_with(&[0x1f, 0x8b]));
+        assert_eq!(read_file(&svg).unwrap(), b"<svg/>");
         assert_eq!(c.read_meta("KEY1234567890").unwrap().name, "File");
         assert_eq!(c.recent().len(), 1);
         c.clear_svgs("KEY1234567890").unwrap();
         assert!(!c.svg_path("KEY1234567890", "1:2").exists());
+        let _ = fs::remove_dir_all(c.root());
+    }
+
+    #[test]
+    fn page_chunks() {
+        let c = temp_cache("chunks");
+        c.write_page_chunk("K", "0:1", 0, b"a").unwrap();
+        c.write_page_chunk("K", "0:1", 1, b"b").unwrap();
+        c.write_page_chunk("K", "0:12", 0, b"c").unwrap();
+        assert_eq!(c.read_page_chunks("K").count(), 3);
+        // "0:1" must not match the chunks of "0:12".
+        c.clear_page_chunks("K", Some("0:1")).unwrap();
+        assert_eq!(
+            c.read_page_chunks("K").collect::<Vec<_>>(),
+            vec![b"c".to_vec()]
+        );
+        c.clear_page_chunks("K", None).unwrap();
+        assert!(c.read_page_chunks("K").next().is_none());
+        let _ = fs::remove_dir_all(c.root());
+    }
+
+    #[test]
+    fn migrates_uncompressed_cache() {
+        let c = temp_cache("migrate");
+        let dir = c.file_dir("K");
+        fs::create_dir_all(dir.join("pages")).unwrap();
+        fs::create_dir_all(dir.join("svg")).unwrap();
+        fs::write(dir.join("document.json"), b"{\"a\":1}").unwrap();
+        fs::write(dir.join("pages/0-1~0.json"), b"chunk").unwrap();
+        fs::write(dir.join("svg/1-2.svg"), b"<svg/>").unwrap();
+        assert!(c.has_document("K"));
+        assert_eq!(c.read_document("K").unwrap(), b"{\"a\":1}");
+
+        assert!(c.migrate("K").unwrap());
+        assert!(!dir.join("document.json").exists());
+        assert!(c.has_document("K"));
+        assert_eq!(c.read_document("K").unwrap(), b"{\"a\":1}");
+        assert_eq!(
+            c.read_page_chunks("K").collect::<Vec<_>>(),
+            vec![b"chunk".to_vec()]
+        );
+        assert_eq!(read_file(&c.svg_path("K", "1:2")).unwrap(), b"<svg/>");
+        assert!(!c.migrate("K").unwrap());
         let _ = fs::remove_dir_all(c.root());
     }
 

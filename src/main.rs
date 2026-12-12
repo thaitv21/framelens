@@ -12,7 +12,9 @@ mod inspector;
 mod jobs;
 mod layers;
 mod measure;
+mod mem;
 mod model;
+mod progress;
 mod render;
 mod spacing;
 
