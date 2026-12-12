@@ -142,6 +142,8 @@ mod mac {
                         comments: Some(
                             "A lightweight, read-only Figma viewer and inspector.".into(),
                         ),
+                        icon: crate::icon::rgba(256)
+                            .and_then(|px| muda::Icon::from_rgba(px, 256, 256).ok()),
                         ..Default::default()
                     }),
                 ),

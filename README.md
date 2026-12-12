@@ -217,6 +217,7 @@ API calls.
 | `mcp` | MCP server (Streamable HTTP on localhost) |
 | `style` | Light and dark palettes, spacing |
 | `menu` | Native macOS menu bar (File > Open Recent, …) |
+| `icon` | App icon: `assets/icon.svg` rasterized at startup for the window, Dock and About panel |
 | `fonts` | Platform UI/monospace fonts (`FIGMA_LITE_FONT` / `FIGMA_LITE_MONO_FONT` override) |
 
 ## Memory
@@ -246,6 +247,12 @@ the visible region at the current zoom, re-rendered ~120 ms after panning/zoomin
 - Instances of the same component are inspected from the file JSON; library components from other files show their
   id when the name is not in this file.
 - The generated CSS is a starting point, not a layout engine (no positioning).
+
+## App icon
+
+`assets/icon.svg` is the only source: a loupe reading the corner handle of a selected layer, in the app's blue on a
+navy rounded square. It is rendered with resvg at startup (window and Dock icon, About panel), so editing the SVG is
+enough. It is original artwork and deliberately does not use Figma's logo.
 
 ## Development
 

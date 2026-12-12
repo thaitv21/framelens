@@ -9,6 +9,7 @@ mod config;
 mod css;
 mod figma_url;
 mod fonts;
+mod icon;
 mod inspector;
 mod jobs;
 mod layers;
@@ -24,11 +25,16 @@ mod style;
 mod translate;
 
 fn main() -> eframe::Result {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Figma Lite")
+        .with_inner_size([1440.0, 900.0])
+        .with_min_inner_size([800.0, 500.0]);
+    // Window icon, and the Dock icon on macOS.
+    if let Some(icon) = icon::icon_data(512) {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Figma Lite")
-            .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([800.0, 500.0]),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
