@@ -13,10 +13,12 @@ mod jobs;
 mod layers;
 mod measure;
 mod mem;
+mod menu;
 mod model;
 mod progress;
 mod render;
 mod spacing;
+mod translate;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {

@@ -7,20 +7,19 @@ use egui::{RichText, Ui};
 use crate::{
     app::{Action, OpenFile},
     model::{Document, NodeIdx},
+    translate::Translator,
 };
 
-pub fn show(ui: &mut Ui, file: &mut OpenFile, actions: &mut Vec<Action>) {
+pub fn show(ui: &mut Ui, file: &mut OpenFile, tr: &Translator, actions: &mut Vec<Action>) {
     let doc = &file.doc;
+    let name = |i: NodeIdx| tr.get(&doc.nodes[i].name).unwrap_or(&doc.nodes[i].name);
     ui.add_space(4.0);
     egui::ComboBox::from_id_salt("page")
         .width(ui.available_width())
-        .selected_text(&doc.nodes[file.page].name)
+        .selected_text(name(file.page))
         .show_ui(ui, |ui| {
             for &p in &doc.pages {
-                if ui
-                    .selectable_label(p == file.page, &doc.nodes[p].name)
-                    .clicked()
-                {
+                if ui.selectable_label(p == file.page, name(p)).clicked() {
                     actions.push(Action::SetPage(p));
                 }
             }
@@ -72,7 +71,8 @@ pub fn show(ui: &mut Ui, file: &mut OpenFile, actions: &mut Vec<Action>) {
                     }
                 }
                 ui.label(RichText::new(icon(&n.kind)).monospace().weak());
-                let mut text = RichText::new(&n.name);
+                let translated = tr.get(&n.name);
+                let mut text = RichText::new(translated.unwrap_or(&n.name));
                 if !n.visible {
                     text = text.weak().italics();
                 }
@@ -89,7 +89,10 @@ pub fn show(ui: &mut Ui, file: &mut OpenFile, actions: &mut Vec<Action>) {
                 if resp.double_clicked() {
                     actions.push(Action::ZoomTo(idx));
                 }
-                resp.on_hover_text(format!("{} · {}", n.kind, n.id));
+                resp.on_hover_text(match translated {
+                    Some(_) => format!("{}\n{} · {}", n.name, n.kind, n.id),
+                    None => format!("{} · {}", n.kind, n.id),
+                });
             });
         }
     });

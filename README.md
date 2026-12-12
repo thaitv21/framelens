@@ -71,7 +71,33 @@ The counter in the status bar ("API calls this month") is tracked locally by thi
 | Double-click (canvas or layer tree) | Zoom to that layer |
 | ⇧1 / ⇧2 / ⇧0 | Fit page / fit selection / 100% |
 | ⇧S | Toggle the auto layout spacing overlay |
+| ⇧T | Toggle translations |
 | Esc | Select parent |
+
+## Translation
+
+Designs are often written in the designer's language. **文A Translate** in the toolbar (or ⇧T on the canvas) shows
+layer names and text in the language picked next to it (English by default):
+
+- Canvas: each visible text layer is covered by its translation, on a pale yellow label sized to the layer.
+- Layer tree: translated names; hover a row for the original.
+- Inspector: translated name above the original, and the text content with its translation and a copy button.
+
+Text is sent to Google Translate (its public web endpoint, no key) in batches, in the background, and every result is
+cached in `translations/<language>.json`, so each string is translated once across all files. For English, only text with
+non-ASCII letters (CJK, Thai, …) is sent; names that are already English or just numbers cost nothing. This is not a
+Figma API call. Do not enable it for designs whose text must not leave your machine.
+
+## Menu bar (macOS)
+
+| Item | Action |
+|---|---|
+| File > Open URL… (⌘O) | Focus the URL field |
+| File > Open Recent | Re-open a cached file (no API call) |
+| File > Refresh from Figma (⌘R) | Re-fetch the open file (1 API call) |
+| File > Figma Token… | Set or replace the token |
+
+On other platforms the same actions are on the toolbar (Open, Refresh, Recent, Token).
 
 ## Cache layout
 
@@ -84,6 +110,7 @@ files/<file_key>/svg/<node>.svgz   # one gzipped SVG per top-level frame
 files/<file_key>/pages/*.json.gz   # large files only: per-page layer chunks
 figma-lite.log                   # API requests, statuses, timings and Figma's error messages
 usage.json                       # API call counter for the current month
+translations/<language>.json     # cached translations (source text -> translation)
 ```
 
 Delete a folder under `files/` to forget a file. Layer JSON shrinks about 7x when gzipped; SVGs less, because embedded
@@ -104,6 +131,8 @@ API calls.
 | `layers` / `inspector` | Left and right panels |
 | `css` / `measure` / `spacing` | CSS generation, redline distances, auto layout padding/gap areas |
 | `mem` | Debounced return of freed heap to the OS |
+| `translate` | Batched translation through Google Translate, cached per language |
+| `menu` | Native macOS menu bar (File > Open Recent, …) |
 | `fonts` | Platform UI/monospace fonts (`FIGMA_LITE_FONT` / `FIGMA_LITE_MONO_FONT` override) |
 
 ## Memory

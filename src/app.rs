@@ -11,8 +11,10 @@ use crate::{
     figma_url, fonts, inspector,
     jobs::{JobEvent, Jobs, Source, Task},
     layers,
+    menu::{MenuAction, NativeMenu},
     model::{Document, NodeIdx},
     render::Renderer,
+    translate::{self, Translator},
 };
 
 /// Something a panel asks the app to do after drawing.
@@ -27,6 +29,8 @@ pub enum Action {
     RenderPage(NodeIdx),
     /// Large files: fetch the layers of one page.
     LoadPage(NodeIdx),
+    /// ⇧T: show or hide translations.
+    ToggleTranslate,
 }
 
 /// State of a per-page background task (previews or layers).
@@ -108,6 +112,13 @@ pub struct App {
     url_input: String,
     file: Option<OpenFile>,
     recent: Vec<Meta>,
+    /// The macOS menu bar (File > Open Recent, …); a no-op elsewhere.
+    menu: NativeMenu,
+    /// Focus the URL field on the next frame (File > Open URL…).
+    focus_url: bool,
+    translator: Translator,
+    /// What translations were last requested for: (file, page, language, node count).
+    translations_for: Option<(String, NodeIdx, String, usize)>,
     error: Option<String>,
     notice: Option<String>,
     /// Dev aid: `FIGMA_LITE_SCREENSHOT=out.png` saves a screenshot once loading settles, then exits.
@@ -124,6 +135,9 @@ impl App {
         crate::progress::init_log(cache.root().join("figma-lite.log"));
         let token = config::load_token();
         let recent = cache.recent();
+        let translator = Translator::new(cache.root(), cc.egui_ctx.clone());
+        let mut menu = NativeMenu::new(&cc.egui_ctx);
+        menu.set_recent(&recent);
         let mut app = Self {
             jobs: Jobs::new(cc.egui_ctx.clone()),
             renderer: Renderer::new(cc.egui_ctx.clone()),
@@ -133,6 +147,10 @@ impl App {
             url_input: String::new(),
             file: None,
             recent,
+            menu,
+            focus_url: false,
+            translator,
+            translations_for: None,
             error: None,
             notice: None,
             screenshot_to: std::env::var_os("FIGMA_LITE_SCREENSHOT").map(Into::into),
@@ -155,6 +173,64 @@ impl App {
         match figma_url::parse(&self.url_input) {
             Some(r) => self.open(r.file_key, refresh, r.node_id),
             None => self.error = Some("Not a Figma file URL or file key.".into()),
+        }
+    }
+
+    /// Opens a cached file from a Recent list (no API call).
+    fn open_recent(&mut self, key: String) {
+        self.url_input = key.clone();
+        self.open(key, false, None);
+    }
+
+    /// Queues the names and text of the current page (and page names) for
+    /// translation whenever the page, language or loaded layers change.
+    fn request_translations(&mut self) {
+        self.translator.poll();
+        let Some(file) = &self.file else { return };
+        if !self.translator.enabled() {
+            self.translations_for = None;
+            return;
+        }
+        let key = (
+            file.key.clone(),
+            file.page,
+            self.translator.target().to_owned(),
+            file.doc.nodes.len(),
+        );
+        if self.translations_for.as_ref() == Some(&key) {
+            return;
+        }
+        let doc = &file.doc;
+        let mut strings: Vec<&str> = doc
+            .pages
+            .iter()
+            .map(|&p| doc.nodes[p].name.as_str())
+            .collect();
+        let mut stack = doc.nodes[file.page].children.clone();
+        while let Some(i) = stack.pop() {
+            let n = &doc.nodes[i];
+            strings.push(&n.name);
+            if let Some(t) = &n.text {
+                strings.push(t);
+            }
+            stack.extend_from_slice(&n.children);
+        }
+        self.translator.request(strings);
+        self.translations_for = Some(key);
+    }
+
+    fn handle_menu(&mut self) {
+        for action in self.menu.poll() {
+            match action {
+                MenuAction::OpenUrl => self.focus_url = true,
+                MenuAction::OpenRecent(key) => self.open_recent(key),
+                MenuAction::Refresh => {
+                    if let Some(key) = self.file.as_ref().map(|f| f.key.clone()) {
+                        self.open(key, true, None);
+                    }
+                }
+                MenuAction::Token => self.show_token_window = true,
+            }
         }
     }
 
@@ -299,11 +375,18 @@ impl App {
             self.apply(Action::ZoomTo(idx));
         }
         self.recent = self.cache.recent();
+        self.menu.set_recent(&self.recent);
+        self.menu.set_file_open(true);
     }
 
     fn apply(&mut self, action: Action) {
+        if let Action::ToggleTranslate = action {
+            self.translator.set_enabled(!self.translator.enabled());
+            return;
+        }
         let Some(file) = &mut self.file else { return };
         match action {
+            Action::ToggleTranslate => {}
             Action::SetPage(p) => {
                 if file.page != p {
                     file.page = p;
@@ -379,6 +462,9 @@ impl App {
                     .hint_text("Paste a Figma file URL or key")
                     .desired_width(380.0),
             );
+            if std::mem::take(&mut self.focus_url) {
+                input.request_focus();
+            }
             let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ui
                 .button("Open")
@@ -410,15 +496,45 @@ impl App {
                     }
                 }
                 if let Some(key) = chosen {
-                    self.url_input = key.clone();
-                    self.open(key, false, None);
+                    self.open_recent(key);
                     ui.close();
                 }
             });
             if ui.button("Token").clicked() {
                 self.show_token_window = true;
             }
+            ui.separator();
+            self.translate_controls(ui);
         });
+    }
+
+    fn translate_controls(&mut self, ui: &mut Ui) {
+        let on = self.translator.enabled();
+        if ui
+            .selectable_label(on, "文A Translate")
+            .on_hover_text(
+                "Show layer names and text in your language (⇧T).\n\
+                 Text is sent to Google Translate once and cached locally.",
+            )
+            .clicked()
+        {
+            self.translator.set_enabled(!on);
+        }
+        let current = self.translator.target().to_owned();
+        let mut chosen = None;
+        egui::ComboBox::from_id_salt("translate-target")
+            .selected_text(translate::language_name(&current))
+            .show_ui(ui, |ui| {
+                for &(code, name) in translate::LANGUAGES {
+                    if ui.selectable_label(code == current, name).clicked() {
+                        chosen = Some(code);
+                    }
+                }
+            });
+        if let Some(code) = chosen {
+            self.translator.set_target(code);
+            self.translator.set_enabled(true);
+        }
     }
 
     fn status_bar(&mut self, ui: &mut Ui) {
@@ -445,6 +561,21 @@ impl App {
                 self.cache.api_calls_this_month()
             ))
             .on_hover_text("Counted locally by this app. Image downloads are not API calls.");
+            if self.translator.enabled() && self.translator.pending() > 0 {
+                ui.separator();
+                ui.spinner();
+                ui.weak(format!(
+                    "Translating {} text(s)…",
+                    self.translator.pending()
+                ));
+            }
+            if let Some(e) = self.translator.error.clone() {
+                ui.separator();
+                ui.colored_label(Color32::from_rgb(0xE5, 0x9E, 0x2D), &e);
+                if ui.small_button("✕").clicked() {
+                    self.translator.error = None;
+                }
+            }
             if let Some(e) = self.error.clone() {
                 ui.separator();
                 ui.colored_label(Color32::from_rgb(0xE5, 0x48, 0x4D), &e);
@@ -479,8 +610,7 @@ impl App {
                     }
                 }
                 if let Some(key) = chosen {
-                    self.url_input = key.clone();
-                    self.open(key, false, None);
+                    self.open_recent(key);
                 }
             }
         });
@@ -567,6 +697,8 @@ fn take_debug_screenshot(slot: &mut Option<std::path::PathBuf>, ctx: &egui::Cont
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.handle_events();
+        self.handle_menu();
+        self.request_translations();
         let ctx = ui.ctx().clone();
         take_debug_screenshot(&mut self.screenshot_to, &ctx, self.jobs.active().is_empty());
 
@@ -583,13 +715,22 @@ impl eframe::App for App {
             egui::Panel::left("layers")
                 .resizable(true)
                 .default_size(260.0)
-                .show(ui, |ui| layers::show(ui, file, &mut actions));
+                .show(ui, |ui| {
+                    layers::show(ui, file, &self.translator, &mut actions)
+                });
             egui::Panel::right("inspector")
                 .resizable(true)
                 .default_size(330.0)
-                .show(ui, |ui| inspector::show(ui, file));
+                .show(ui, |ui| inspector::show(ui, file, &self.translator));
             egui::CentralPanel::no_frame().show(ui, |ui| {
-                canvas::show(ui, file, &self.renderer, &self.cache, &mut actions);
+                canvas::show(
+                    ui,
+                    file,
+                    &self.renderer,
+                    &self.cache,
+                    &self.translator,
+                    &mut actions,
+                );
             });
         } else {
             egui::CentralPanel::default().show(ui, |ui| self.start_screen(ui));

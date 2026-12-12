@@ -7,15 +7,19 @@ use crate::{
     app::OpenFile,
     css::{self, Rgba, arr, f, is_visible, num, px, s},
     model::{Document, NodeIdx},
+    translate::{self, Translator},
 };
 
-pub fn show(ui: &mut Ui, file: &OpenFile) {
+/// Translated text, set apart from the design's own text.
+const TRANSLATION_TEXT: Color32 = Color32::from_rgb(0xF5, 0xC2, 0x4C);
+
+pub fn show(ui: &mut Ui, file: &OpenFile, tr: &Translator) {
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
             ui.add_space(4.0);
             match file.selected {
-                Some(idx) => node(ui, &file.doc, idx),
+                Some(idx) => node(ui, &file.doc, idx, tr),
                 None => {
                     ui.heading(&file.doc.name);
                     ui.weak(format!(
@@ -31,11 +35,19 @@ pub fn show(ui: &mut Ui, file: &OpenFile) {
         });
 }
 
-fn node(ui: &mut Ui, doc: &Document, idx: NodeIdx) {
+fn node(ui: &mut Ui, doc: &Document, idx: NodeIdx, tr: &Translator) {
     let n = &doc.nodes[idx];
     let props = doc.props(idx);
     let m = &*props;
-    ui.add(egui::Label::new(RichText::new(&n.name).heading()).wrap());
+    match tr.get(&n.name) {
+        Some(t) => {
+            ui.add(egui::Label::new(RichText::new(t).heading()).wrap());
+            ui.add(egui::Label::new(RichText::new(&n.name).weak()).wrap());
+        }
+        None => {
+            ui.add(egui::Label::new(RichText::new(&n.name).heading()).wrap());
+        }
+    }
     ui.horizontal(|ui| {
         ui.weak(&n.kind);
         ui.label(RichText::new(&n.id).monospace());
@@ -274,6 +286,18 @@ fn node(ui: &mut Ui, doc: &Document, idx: NodeIdx) {
                 });
                 let shown: String = chars.chars().take(600).collect();
                 ui.add(egui::Label::new(RichText::new(shown).monospace()).wrap());
+                if let Some(t) = tr.get(chars) {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.weak(format!(
+                            "Translation ({})",
+                            translate::language_name(tr.target())
+                        ));
+                        copy_button(ui, "Copy translation", t.to_owned());
+                    });
+                    let shown: String = t.chars().take(600).collect();
+                    ui.add(egui::Label::new(RichText::new(shown).color(TRANSLATION_TEXT)).wrap());
+                }
             }
             if arr(m, "characterStyleOverrides")
                 .iter()

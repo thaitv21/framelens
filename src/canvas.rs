@@ -18,6 +18,7 @@ use crate::{
     model::{Document, NodeIdx},
     render::{Rendered, Renderer, Request, TileKind},
     spacing::{self, Spacing},
+    translate::Translator,
 };
 
 const MIN_ZOOM: f32 = 0.01;
@@ -224,6 +225,7 @@ pub fn show(
     file: &mut OpenFile,
     renderer: &Renderer,
     cache: &Cache,
+    tr: &Translator,
     actions: &mut Vec<Action>,
 ) {
     let (resp, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
@@ -286,7 +288,7 @@ pub fn show(
         }
     }
     if !ui.ctx().egui_wants_keyboard_input() {
-        let (fit_page, fit_sel, actual, esc, toggle_spacing) = ui.input(|i| {
+        let (fit_page, fit_sel, actual, esc, toggle_spacing, toggle_translate) = ui.input(|i| {
             let shift = i.modifiers.shift;
             (
                 shift && i.key_pressed(egui::Key::Num1),
@@ -294,8 +296,12 @@ pub fn show(
                 shift && i.key_pressed(egui::Key::Num0),
                 i.key_pressed(egui::Key::Escape),
                 shift && i.key_pressed(egui::Key::S),
+                shift && i.key_pressed(egui::Key::T),
             )
         });
+        if toggle_translate {
+            actions.push(Action::ToggleTranslate);
+        }
         if toggle_spacing {
             st.hide_spacing = !st.hide_spacing;
         }
@@ -469,6 +475,11 @@ pub fn show(
         ui.ctx().request_repaint_after(Duration::from_millis(60));
     }
 
+    // --- translations -----------------------------------------------------
+    if tr.enabled() {
+        draw_translations(&painter, doc, page, view, canvas, tr);
+    }
+
     // --- overlays -------------------------------------------------------
     let on_page = |i: NodeIdx| doc.page_of(i) == Some(page);
     // Auto layout spacing: the selected frame (or the frame laying out the selected
@@ -535,7 +546,7 @@ pub fn show(
     painter.text(
         canvas.left_bottom() + vec2(10.0, -10.0),
         Align2::LEFT_BOTTOM,
-        format!("{}%{}   ·   drag to pan · scroll / pinch / ⌘+scroll to zoom · ⇧1 fit page · ⇧2 fit selection · ⇧0 100% · ⇧S spacing · Esc parent", (view.zoom * 100.0).round(), if sharpening { "  ·  sharpening…" } else { "" }),
+        format!("{}%{}   ·   drag to pan · scroll / pinch / ⌘+scroll to zoom · ⇧1 fit page · ⇧2 fit selection · ⇧0 100% · ⇧S spacing · ⇧T translate · Esc parent", (view.zoom * 100.0).round(), if sharpening { "  ·  sharpening…" } else { "" }),
         FontId::proportional(11.0),
         label_color,
     );
@@ -700,6 +711,66 @@ fn stripes(painter: &egui::Painter, r: Rect, color: Color32) {
             stroke,
         );
         c += STEP;
+    }
+}
+
+/// Most translation labels drawn per frame (zoomed far out, they are noise).
+const MAX_TRANSLATIONS: usize = 600;
+const TRANSLATION_BG: Color32 = Color32::from_rgb(0xFF, 0xF4, 0xC8);
+const TRANSLATION_FG: Color32 = Color32::from_rgb(0x2B, 0x23, 0x0A);
+
+/// Paints each visible text layer's translation over it, sized to its box.
+fn draw_translations(
+    painter: &egui::Painter,
+    doc: &Document,
+    page: NodeIdx,
+    view: View,
+    canvas: Rect,
+    tr: &Translator,
+) {
+    let mut drawn = 0;
+    let mut stack: Vec<NodeIdx> = doc.nodes[page].children.iter().rev().copied().collect();
+    while let Some(i) = stack.pop() {
+        let n = &doc.nodes[i];
+        if !n.visible {
+            continue;
+        }
+        let Some(b) = n.bbox else { continue };
+        let r = view.rect_to_screen(canvas, b);
+        // Off screen: skip the subtree (frames clip their children).
+        if !r.intersects(canvas) {
+            continue;
+        }
+        stack.extend(n.children.iter().rev());
+        let Some(t) = n.text.as_deref().and_then(|s| tr.get(s)) else {
+            continue;
+        };
+        if r.height() < 5.0 || r.width() < 8.0 {
+            continue;
+        }
+        let lines = n.text.as_deref().map_or(1, |s| s.lines().count().max(1)) as f32;
+        let mut size = (r.height() / lines / 1.3).clamp(7.0, 48.0);
+        let mut galley;
+        loop {
+            galley = painter.layout(
+                t.to_owned(),
+                FontId::proportional(size),
+                TRANSLATION_FG,
+                r.width().max(40.0),
+            );
+            if galley.size().y <= r.height() * 1.15 || size <= 7.0 {
+                break;
+            }
+            size = (size * 0.85).max(7.0);
+        }
+        let area = Rect::from_min_size(r.min, galley.size().max(r.size())).expand(1.0);
+        painter.rect_filled(area, 2.0, TRANSLATION_BG);
+        let top = r.center().y - galley.size().y / 2.0;
+        painter.galley(pos2(r.left(), top.max(area.top())), galley, TRANSLATION_FG);
+        drawn += 1;
+        if drawn >= MAX_TRANSLATIONS {
+            break;
+        }
     }
 }
 

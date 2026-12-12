@@ -38,6 +38,8 @@ pub struct Node {
     pub auto_layout: bool,
     /// `layoutPositioning: ABSOLUTE` (outside its auto layout parent's flow).
     pub absolute: bool,
+    /// `characters` of a `TEXT` node (kept apart for translation).
+    pub text: Option<Box<str>>,
     /// Every property except `children`, as compact JSON object text.
     ///
     /// Parsed `serde_json::Value` trees take about ten times the memory of the
@@ -419,6 +421,7 @@ impl<'de> Visitor<'de> for NodeSeed<'_> {
                         matches!(json_str(text).as_str(), "HORIZONTAL" | "VERTICAL" | "GRID");
                 }
                 "layoutPositioning" => n.absolute = json_str(text) == "ABSOLUTE",
+                "characters" => n.text = Some(json_str(text).into_boxed_str()),
                 _ => {}
             }
             if props.len() > 1 {
@@ -575,7 +578,7 @@ pub(crate) mod tests {
                     { "id": "1:1", "name": "Frame", "type": "FRAME", "layoutMode": "VERTICAL",
                       "absoluteBoundingBox": { "x": 0, "y": 0, "width": 100, "height": 100 },
                       "children": [
-                        { "id": "1:2", "name": "Child", "type": "TEXT",
+                        { "id": "1:2", "name": "Child", "type": "TEXT", "characters": "你好\n世界",
                           "absoluteBoundingBox": { "x": 10, "y": 10, "width": 20, "height": 20 } }
                       ] }
                 ]}
@@ -593,6 +596,7 @@ pub(crate) mod tests {
         assert_eq!(d.nodes[frame].children, vec![child]);
         assert_eq!(d.nodes[child].parent, Some(frame));
         assert_eq!(d.page_of(child), Some(a));
+        assert_eq!(d.nodes[child].text.as_deref(), Some("你好\n世界"));
         assert_eq!(d.hit_test(a, pos2(15.0, 15.0)), Some(child));
         assert_eq!(d.styles["S:9"], "Text/Body");
     }
