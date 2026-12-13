@@ -152,7 +152,7 @@ pub struct App {
     translations_for: Option<(String, NodeIdx, String, usize)>,
     error: Option<String>,
     notice: Option<String>,
-    /// Dev aid: `FIGMA_LITE_SCREENSHOT=out.png` saves a screenshot once loading settles, then exits.
+    /// Dev aid: `FRAMELENS_SCREENSHOT=out.png` saves a screenshot once loading settles, then exits.
     screenshot_to: Option<std::path::PathBuf>,
 }
 
@@ -161,10 +161,10 @@ impl App {
         fonts::install(&cc.egui_ctx);
         crate::style::install(&cc.egui_ctx);
         let cache = Cache::open().unwrap_or_else(|e| {
-            eprintln!("figma-lite: {e:#}; falling back to a temporary cache");
-            Cache::at(std::env::temp_dir().join("figma-lite-cache")).expect("temporary cache")
+            eprintln!("framelens: {e:#}; falling back to a temporary cache");
+            Cache::at(std::env::temp_dir().join("framelens-cache")).expect("temporary cache")
         });
-        crate::progress::init_log(cache.root().join("figma-lite.log"));
+        crate::progress::init_log(cache.root().join("framelens.log"));
         let token = config::load_token();
         let recent = cache.recent();
         let translator = Translator::new(cache.root(), cc.egui_ctx.clone());
@@ -194,11 +194,11 @@ impl App {
             translations_for: None,
             error: None,
             notice: None,
-            screenshot_to: std::env::var_os("FIGMA_LITE_SCREENSHOT").map(Into::into),
+            screenshot_to: config::env_var("SCREENSHOT").map(Into::into),
             cache,
         };
-        // `figma-lite <url-or-key>` opens a file on start.
-        // `figma-lite <url-or-key>` opens a file; `figma-lite x.figlite` imports one.
+        // `framelens <url-or-key>` opens a file on start.
+        // `framelens <url-or-key>` opens a file; `framelens x.framelens` imports one.
         if let Some(arg) = std::env::args().nth(1) {
             app.show_token_window = false;
             if is_bundle(std::path::Path::new(&arg)) {
@@ -320,8 +320,8 @@ impl App {
         };
         self.menu.sync(&state);
         let title = self.file.as_ref().map_or_else(
-            || "Figma Lite".to_owned(),
-            |f| format!("{} — Figma Lite", f.meta.name),
+            || "Framelens".to_owned(),
+            |f| format!("{} — Framelens", f.meta.name),
         );
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -372,11 +372,14 @@ impl App {
         self.jobs.import(self.cache.clone(), path, replace_newer);
     }
 
-    /// File > Import…: pick a `.figlite` bundle.
+    /// File > Import…: pick a `.framelens` bundle.
     fn pick_import(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
-            .set_title("Import a Figma Lite bundle")
-            .add_filter("Figma Lite bundle", &[bundle::EXTENSION])
+            .set_title("Import a Framelens bundle")
+            .add_filter(
+                "Framelens bundle",
+                &[bundle::EXTENSION, bundle::LEGACY_EXTENSION],
+            )
             .pick_file()
         {
             self.import(path, false);
@@ -454,8 +457,8 @@ impl App {
     fn export_to_picked_file(&mut self, previews: bool) {
         let Some(file) = &self.file else { return };
         let Some(mut dest) = rfd::FileDialog::new()
-            .set_title("Export a Figma Lite bundle")
-            .add_filter("Figma Lite bundle", &[bundle::EXTENSION])
+            .set_title("Export a Framelens bundle")
+            .add_filter("Framelens bundle", &[bundle::EXTENSION])
             .set_file_name(bundle::default_file_name(&file.meta.name))
             .save_file()
         else {
@@ -547,7 +550,7 @@ impl App {
         }
     }
 
-    /// `.figlite` files dropped on the window are imported.
+    /// `.framelens` files dropped on the window are imported.
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let (dropped, hovering) = ctx.input(|i| {
             (
@@ -838,7 +841,7 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.strong("Figma Lite");
+            ui.strong("Framelens");
             ui.separator();
             let input = ui.add(
                 egui::TextEdit::singleline(&mut self.url_input)
@@ -991,7 +994,7 @@ impl App {
                     .weak(format!("MCP · localhost:{}", server.port))
                     .on_hover_text(format!(
                         "AI agents can read the open file and selection.\n\
-                         Claude Code: claude mcp add --transport http figma-lite {url}\n\
+                         Claude Code: claude mcp add --transport http framelens {url}\n\
                          Click to copy the URL."
                     ));
                 if resp.clicked() {
@@ -1034,7 +1037,7 @@ impl App {
         let mut open = None;
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() * 0.14).max(24.0));
-            ui.label(RichText::new("Figma Lite").size(30.0).strong());
+            ui.label(RichText::new("Framelens").size(30.0).strong());
             ui.weak("A fast, read-only viewer and inspector for Figma files.");
             ui.add_space(20.0);
             egui::Frame::group(ui.style())
@@ -1213,8 +1216,10 @@ impl App {
 }
 
 fn is_bundle(path: &std::path::Path) -> bool {
-    path.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case(bundle::EXTENSION))
+    path.extension().is_some_and(|e| {
+        e.eq_ignore_ascii_case(bundle::EXTENSION)
+            || e.eq_ignore_ascii_case(bundle::LEGACY_EXTENSION)
+    })
 }
 
 fn human_bytes(n: u64) -> String {
@@ -1257,8 +1262,8 @@ fn take_debug_screenshot(slot: &mut Option<std::path::PathBuf>, ctx: &egui::Cont
             .and_then(|size| resvg::tiny_skia::Pixmap::from_vec(bytes, size))
             .map(|p| p.save_png(&path));
         match saved {
-            Some(Ok(())) => eprintln!("figma-lite: screenshot saved to {}", path.display()),
-            _ => eprintln!("figma-lite: could not save screenshot"),
+            Some(Ok(())) => eprintln!("framelens: screenshot saved to {}", path.display()),
+            _ => eprintln!("framelens: could not save screenshot"),
         }
         std::process::exit(0);
     });

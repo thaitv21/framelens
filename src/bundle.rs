@@ -1,4 +1,4 @@
-//! `.figlite` bundles: a cached file packed into one ZIP to move it to another
+//! `.framelens` bundles: a cached file packed into one ZIP to move it to another
 //! computer, where it opens without a token or any Figma API call.
 //!
 //! ```text
@@ -27,8 +27,11 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::cache::{self, Cache, Meta, atomic_write};
 
-pub const EXTENSION: &str = "figlite";
-const FORMAT: &str = "figma-lite-bundle";
+pub const EXTENSION: &str = "framelens";
+/// Bundles exported before the rename (Figma Lite) still import.
+pub const LEGACY_EXTENSION: &str = "figlite";
+const FORMAT: &str = "framelens-bundle";
+const LEGACY_FORMAT: &str = "figma-lite-bundle";
 const FORMAT_VERSION: u32 = 1;
 /// Limits for untrusted bundles.
 const MAX_ENTRY: u64 = 2 << 30;
@@ -257,22 +260,22 @@ fn read_limited(r: impl Read, limit: u64) -> Result<Vec<u8>> {
 #[cfg(test)]
 fn read_manifest(path: &Path) -> Result<Manifest> {
     let mut zip =
-        ZipArchive::new(File::open(path)?).context("not a .figlite bundle (not a ZIP file)")?;
+        ZipArchive::new(File::open(path)?).context("not a .framelens bundle (not a ZIP file)")?;
     manifest_of(&mut zip)
 }
 
 fn manifest_of<R: Read + io::Seek>(zip: &mut ZipArchive<R>) -> Result<Manifest> {
     let entry = zip
         .by_name("manifest.json")
-        .context("not a .figlite bundle (no manifest.json)")?;
+        .context("not a .framelens bundle (no manifest.json)")?;
     let m: Manifest = serde_json::from_slice(&read_limited(entry, 1 << 20)?)
-        .context("not a .figlite bundle (invalid manifest.json)")?;
-    if m.format != FORMAT {
-        bail!("not a .figlite bundle");
+        .context("not a .framelens bundle (invalid manifest.json)")?;
+    if m.format != FORMAT && m.format != LEGACY_FORMAT {
+        bail!("not a .framelens bundle");
     }
     if m.format_version > FORMAT_VERSION {
         bail!(
-            "this bundle needs a newer Figma Lite (bundle format {}, this app reads {FORMAT_VERSION})",
+            "this bundle needs a newer Framelens (bundle format {}, this app reads {FORMAT_VERSION})",
             m.format_version
         );
     }
@@ -290,7 +293,7 @@ pub fn import(cache: &Cache, path: &Path, replace_newer: bool) -> Result<Importe
     let mut zip = ZipArchive::new(
         File::open(path).with_context(|| format!("cannot open {}", path.display()))?,
     )
-    .context("not a .figlite bundle (not a ZIP file)")?;
+    .context("not a .framelens bundle (not a ZIP file)")?;
     let manifest = manifest_of(&mut zip)?;
     let key = manifest.file_key.clone();
     let _lock = IMPORT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -520,7 +523,7 @@ mod tests {
 
     fn temp(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("figma-lite-bundle-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("framelens-bundle-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -571,7 +574,7 @@ mod tests {
     #[test]
     fn round_trip_to_another_cache() {
         let (dir, cache) = seeded("roundtrip");
-        let dest = dir.join("Demo.figlite");
+        let dest = dir.join("Demo.framelens");
         let m = cache.read_meta("KEY1").unwrap();
         let out = export(&cache, &request(m, dest.clone(), true)).unwrap();
         assert_eq!(out.previews, 1);
@@ -606,7 +609,7 @@ mod tests {
     #[test]
     fn previews_are_optional() {
         let (dir, cache) = seeded("nopreviews");
-        let dest = dir.join("x.figlite");
+        let dest = dir.join("x.framelens");
         let m = cache.read_meta("KEY1").unwrap();
         assert_eq!(
             export(&cache, &request(m, dest.clone(), false))
@@ -623,7 +626,7 @@ mod tests {
     #[test]
     fn newer_cached_copy_needs_confirmation() {
         let (dir, cache) = seeded("conflict");
-        let dest = dir.join("x.figlite");
+        let dest = dir.join("x.framelens");
         let m = cache.read_meta("KEY1").unwrap();
         export(&cache, &request(m, dest.clone(), true)).unwrap();
 
@@ -647,7 +650,7 @@ mod tests {
     #[test]
     fn partial_bundle_does_not_silently_replace_full_copy() {
         let (dir, cache) = seeded("partial");
-        let dest = dir.join("x.figlite");
+        let dest = dir.join("x.framelens");
         let m = cache.read_meta("KEY1").unwrap(); // partial, version 7
         export(&cache, &request(m.clone(), dest.clone(), false)).unwrap();
         let other = Cache::at(dir.join("other")).unwrap();
@@ -667,7 +670,7 @@ mod tests {
     #[test]
     fn same_version_merges() {
         let (dir, cache) = seeded("merge");
-        let dest = dir.join("x.figlite");
+        let dest = dir.join("x.framelens");
         let m = cache.read_meta("KEY1").unwrap();
         export(&cache, &request(m.clone(), dest.clone(), true)).unwrap();
         let other = Cache::at(dir.join("other")).unwrap();
@@ -720,7 +723,7 @@ mod tests {
         };
 
         // Path traversal through the file key.
-        let p = dir.join("key.figlite");
+        let p = dir.join("key.framelens");
         write_zip(
             &p,
             &[
@@ -731,7 +734,7 @@ mod tests {
         assert!(import(&cache, &p, false).is_err());
 
         // Path traversal through entry names is ignored, not extracted.
-        let p = dir.join("names.figlite");
+        let p = dir.join("names.framelens");
         write_zip(
             &p,
             &[
@@ -749,7 +752,7 @@ mod tests {
         assert!(!cache.root().join("files").join("escape.json.gz").exists());
 
         // The translator's settings file is not a language.
-        let p = dir.join("settings.figlite");
+        let p = dir.join("settings.framelens");
         fs::create_dir_all(cache.translations_dir()).unwrap();
         fs::write(
             cache.translations_dir().join("settings.json"),
@@ -772,7 +775,7 @@ mod tests {
         );
 
         // A gzip bomb (or corrupt gzip) is refused before it reaches the cache.
-        let p = dir.join("corrupt.figlite");
+        let p = dir.join("corrupt.framelens");
         write_zip(
             &p,
             &[
@@ -784,16 +787,16 @@ mod tests {
         assert!(!cache.file_dir("GOOD5").exists());
 
         // Not a bundle.
-        let p = dir.join("plain.figlite");
+        let p = dir.join("plain.framelens");
         write_zip(&p, &[("hello.txt", b"hi")]);
         assert!(import(&cache, &p, false).is_err());
-        fs::write(dir.join("junk.figlite"), b"not a zip").unwrap();
-        assert!(import(&cache, &dir.join("junk.figlite"), false).is_err());
+        fs::write(dir.join("junk.framelens"), b"not a zip").unwrap();
+        assert!(import(&cache, &dir.join("junk.framelens"), false).is_err());
 
         // Newer format.
         let mut m: Manifest = serde_json::from_slice(&manifest_json("GOOD2")).unwrap();
         m.format_version = 99;
-        let p = dir.join("future.figlite");
+        let p = dir.join("future.framelens");
         write_zip(
             &p,
             &[
@@ -802,10 +805,10 @@ mod tests {
             ],
         );
         let err = import(&cache, &p, false).unwrap_err().to_string();
-        assert!(err.contains("newer Figma Lite"), "{err}");
+        assert!(err.contains("newer Framelens"), "{err}");
 
         // Missing document leaves no trace.
-        let p = dir.join("nodoc.figlite");
+        let p = dir.join("nodoc.framelens");
         write_zip(&p, &[("manifest.json", &manifest_json("GOOD3"))]);
         assert!(import(&cache, &p, false).is_err());
         assert!(!cache.file_dir("GOOD3").exists());
@@ -813,16 +816,16 @@ mod tests {
     }
 
     /// Exports a real cached file and imports it into a scratch cache:
-    /// `FIGMA_LITE_REAL_CACHE=<cache dir> FIGMA_LITE_REAL_KEY=<key>
-    ///  FIGMA_LITE_REAL_OUT=<dir> cargo test real_bundle -- --ignored`
+    /// `FRAMELENS_REAL_CACHE=<cache dir> FRAMELENS_REAL_KEY=<key>
+    ///  FRAMELENS_REAL_OUT=<dir> cargo test real_bundle -- --ignored`
     #[test]
-    #[ignore = "needs a real cache (FIGMA_LITE_REAL_CACHE, FIGMA_LITE_REAL_KEY, FIGMA_LITE_REAL_OUT)"]
+    #[ignore = "needs a real cache (FRAMELENS_REAL_CACHE, FRAMELENS_REAL_KEY, FRAMELENS_REAL_OUT)"]
     fn real_bundle_round_trip() {
         let var = |k| std::env::var(k).unwrap();
-        let cache = Cache::at(var("FIGMA_LITE_REAL_CACHE").into()).unwrap();
-        let key = var("FIGMA_LITE_REAL_KEY");
-        let out = PathBuf::from(var("FIGMA_LITE_REAL_OUT"));
-        let dest = out.join("real.figlite");
+        let cache = Cache::at(var("FRAMELENS_REAL_CACHE").into()).unwrap();
+        let key = var("FRAMELENS_REAL_KEY");
+        let out = PathBuf::from(var("FRAMELENS_REAL_OUT"));
+        let dest = out.join("real.framelens");
         let meta = cache.read_meta(&key).unwrap();
         let t = std::time::Instant::now();
         let e = export(&cache, &request(meta.clone(), dest.clone(), true)).unwrap();
@@ -844,6 +847,32 @@ mod tests {
     }
 
     #[test]
+    fn imports_bundles_from_before_the_rename() {
+        let (dir, cache) = seeded("legacy");
+        let dest = dir.join("old.figlite");
+        let m = cache.read_meta("KEY1").unwrap();
+        export(&cache, &request(m, dest.clone(), false)).unwrap();
+        // Rewrite the manifest as Figma Lite wrote it.
+        let mut zip = ZipArchive::new(File::open(&dest).unwrap()).unwrap();
+        let mut manifest = manifest_of(&mut zip).unwrap();
+        manifest.format = LEGACY_FORMAT.into();
+        let doc = read_limited(zip.by_name("document.json.gz").unwrap(), 1 << 20).unwrap();
+        write_zip(
+            &dest,
+            &[
+                ("manifest.json", &serde_json::to_vec(&manifest).unwrap()),
+                ("document.json.gz", &doc),
+            ],
+        );
+        let other = Cache::at(dir.join("other")).unwrap();
+        assert_eq!(
+            import(&other, &dest, false).unwrap().manifest.file_key,
+            "KEY1"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn names_and_keys() {
         assert!(valid_key("aBcDeFgHiJkLmNoPqRsTuV"));
         assert!(!valid_key("a/b") && !valid_key("..") && !valid_key(""));
@@ -857,8 +886,11 @@ mod tests {
         );
         assert_eq!(target_of("svg/../x.svgz"), None);
         assert_eq!(target_of("meta.json"), None);
-        assert_eq!(default_file_name("Shop App_V5.0"), "Shop App_V5.0.figlite");
-        assert_eq!(default_file_name("a/b:c"), "a_b_c.figlite");
-        assert_eq!(default_file_name(".."), "figma-file.figlite");
+        assert_eq!(
+            default_file_name("Shop App_V5.0"),
+            "Shop App_V5.0.framelens"
+        );
+        assert_eq!(default_file_name("a/b:c"), "a_b_c.framelens");
+        assert_eq!(default_file_name(".."), "figma-file.framelens");
     }
 }

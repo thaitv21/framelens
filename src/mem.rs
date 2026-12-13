@@ -36,7 +36,7 @@ pub fn request_trim() {
     static TRIMMER: OnceLock<()> = OnceLock::new();
     TRIMMER.get_or_init(|| {
         let _ = thread::Builder::new()
-            .name("figma-lite-trim".into())
+            .name("framelens-trim".into())
             .spawn(|| {
                 loop {
                     thread::sleep(SETTLE / 2);

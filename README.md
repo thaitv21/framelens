@@ -1,4 +1,4 @@
-# Figma Lite
+# Framelens
 
 A lightweight, read-only Figma viewer and inspector for developers, written in Rust (egui + resvg).
 It does one job: look at a design and read the properties of its layers. It does not edit anything.
@@ -12,9 +12,16 @@ It does one job: look at a design and read the properties of its layers. It does
   laying out the selected layer, with their values. Gaps are measured, so `space-between` shows real distances.
 - **Translation.** Layer names and text shown in your language (see below).
 - **MCP server.** AI agents read the open file and selection over localhost (see below).
-- **Export / import.** Pack a cached file into one `.figlite` bundle and open it on another computer with no token
+- **Export / import.** Pack a cached file into one `.framelens` bundle and open it on another computer with no token
   and no API calls (see below).
 - **Light, dark or system theme**, and a native macOS menu bar.
+
+## Formerly Figma Lite
+
+The app was called Figma Lite. On first start, Framelens moves the old settings, token and cache
+(`dev.figma-lite.figma-lite` folders) to its own, so nothing is fetched or entered again. Bundles exported as
+`.figlite` still import, and the old `FIGMA_LITE_*` environment variables still work. An MCP client registered under
+the old name keeps working (same address); re-register it as `framelens` if you like.
 
 ## Build and run
 
@@ -36,7 +43,7 @@ Create a personal access token in Figma (Settings → Security → Personal acce
 
 - set `FIGMA_TOKEN` in the environment (takes priority), or
 - paste it in the app's **Token** dialog. It is saved with `0600` permissions in the platform config directory
-  (macOS: `~/Library/Application Support/dev.figma-lite.figma-lite/token`).
+  (macOS: `~/Library/Application Support/dev.framelens.framelens/token`).
 
 ## API budget
 
@@ -141,13 +148,13 @@ On macOS every command is in the menu bar and the window has no toolbar:
 
 | Item | Action |
 |---|---|
-| Figma Lite > Figma Token… | Set or replace the token |
-| Figma Lite > MCP Server | Start or stop the MCP server |
+| Framelens > Figma Token… | Set or replace the token |
+| Framelens > MCP Server | Start or stop the MCP server |
 | File > Open URL… (⌘O) | Open a file by URL or key |
 | File > Open Recent | Re-open a cached file (no API call) |
 | File > Refresh from Figma (⌘R) | Re-fetch the open file (1 API call) |
-| File > Export… (⌘E) | Save the open file as a `.figlite` bundle |
-| File > Import… (⌘I) | Add a `.figlite` bundle to the cache and open it |
+| File > Export… (⌘E) | Save the open file as a `.framelens` bundle |
+| File > Import… (⌘I) | Add a `.framelens` bundle to the cache and open it |
 | View > Translate Text, Translate To | Translation on/off and its language |
 | View > Appearance | System, Light or Dark |
 
@@ -156,8 +163,8 @@ config directory.
 
 ## Moving files between computers
 
-**File > Export…** packs the open file into a `.figlite` bundle; **File > Import…**, dropping the bundle on the window,
-or `figma-lite path/to/file.figlite` unpacks it into the cache and opens it. The receiver needs no Figma token and
+**File > Export…** packs the open file into a `.framelens` bundle; **File > Import…**, dropping the bundle on the window,
+or `framelens path/to/file.framelens` unpacks it into the cache and opens it. The receiver needs no Figma token and
 uses no API calls. Sending the Figma link works too, but then the receiver fetches everything again with their own
 token and access.
 
@@ -178,12 +185,12 @@ previews they already had).
 
 ## MCP server
 
-Figma Lite serves the file it has open to AI agents (Claude Code, Cursor, …) over MCP at
+Framelens serves the file it has open to AI agents (Claude Code, Cursor, …) over MCP at
 `http://127.0.0.1:3850/mcp` (Streamable HTTP, JSON responses). It never calls the Figma API: agents see what is
 cached, and the status bar shows the address (click to copy it).
 
 ```bash
-claude mcp add --transport http figma-lite http://127.0.0.1:3850/mcp
+claude mcp add --transport http framelens http://127.0.0.1:3850/mcp
 ```
 
 | Tool | Returns |
@@ -196,18 +203,18 @@ claude mcp add --transport http figma-lite http://127.0.0.1:3850/mcp
 | `list_cached_files` | Files cached on this computer |
 
 It listens on the loopback interface only and rejects requests whose `Origin` is not localhost, so web pages cannot
-read designs through it. Turn it off in **Figma Lite > MCP Server**; change the port with `mcp_port` in `settings.json`.
+read designs through it. Turn it off in **Framelens > MCP Server**; change the port with `mcp_port` in `settings.json`.
 
 ## Cache layout
 
-Platform cache directory (macOS: `~/Library/Caches/dev.figma-lite.figma-lite`), overridable with `FIGMA_LITE_CACHE_DIR`:
+Platform cache directory (macOS: `~/Library/Caches/dev.framelens.framelens`), overridable with `FRAMELENS_CACHE_DIR`:
 
 ```
 files/<file_key>/document.json.gz  # GET /v1/files response, gzipped
 files/<file_key>/meta.json         # name, version, fetch time
 files/<file_key>/svg/<node>.svgz   # one gzipped SVG per top-level frame
 files/<file_key>/pages/*.json.gz   # large files only: per-page layer chunks
-figma-lite.log                   # API requests, statuses, timings and Figma's error messages
+framelens.log                   # API requests, statuses, timings and Figma's error messages
 usage.json                       # API call counter for the current month
 translations/<language>.json     # cached translations (source text -> translation)
 ```
@@ -222,7 +229,7 @@ API calls.
 |---|---|
 | `figma_url` | Parse file URLs, branch URLs and `node-id` |
 | `api` | Blocking REST client; readable errors for 403/404/429 |
-| `bundle` | `.figlite` export and import |
+| `bundle` | `.framelens` export and import |
 | `cache` | On-disk gzipped cache, atomic writes, legacy migration, API call counter |
 | `jobs` | Background threads for fetching and parsing (UI never blocks) |
 | `model` | File JSON flattened into a node arena; hit testing |
@@ -236,7 +243,7 @@ API calls.
 | `style` | Light and dark palettes, spacing |
 | `menu` | Native macOS menu bar (File > Open Recent, …) |
 | `icon` | App icon: `assets/icon.svg` rasterized at startup for the window, Dock and About panel |
-| `fonts` | Platform UI/monospace fonts (`FIGMA_LITE_FONT` / `FIGMA_LITE_MONO_FONT` override) |
+| `fonts` | Platform UI/monospace fonts (`FRAMELENS_FONT` / `FRAMELENS_MONO_FONT` override) |
 
 ## Memory
 
@@ -279,8 +286,8 @@ cargo test
 cargo clippy --all-targets
 ```
 
-`FIGMA_LITE_SCREENSHOT=out.png` makes the app save a screenshot once loading settles and exit. Combined with
-`FIGMA_LITE_CACHE_DIR` pointing at a prepared cache, this lets you check the UI without a token.
+`FRAMELENS_SCREENSHOT=out.png` makes the app save a screenshot once loading settles and exit. Combined with
+`FRAMELENS_CACHE_DIR` pointing at a prepared cache, this lets you check the UI without a token.
 
-`FIGMA_LITE_API_BASE` points the client at a mock of the Figma API (e.g. `http://127.0.0.1:8765/v1`);
+`FRAMELENS_API_BASE` points the client at a mock of the Figma API (e.g. `http://127.0.0.1:8765/v1`);
 `cargo test -- --ignored` then runs the large-file flow test against it.

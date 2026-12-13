@@ -5,7 +5,7 @@ use std::{fs, sync::Arc};
 
 use egui::{FontData, FontDefinitions, FontFamily, FontId, TextStyle};
 
-/// First readable file wins. `FIGMA_LITE_FONT` / `FIGMA_LITE_MONO_FONT` override.
+/// First readable file wins. `FRAMELENS_FONT` / `FRAMELENS_MONO_FONT` override.
 const UI_FONTS: &[&str] = &[
     "/System/Library/Fonts/SFNS.ttf",
     "/System/Library/Fonts/HelveticaNeue.ttc",
@@ -29,18 +29,12 @@ const MONO_FONTS: &[&str] = &[
 
 pub fn install(ctx: &egui::Context) {
     let mut defs = FontDefinitions::default();
-    add_first(
-        &mut defs,
-        "ui",
-        FontFamily::Proportional,
-        "FIGMA_LITE_FONT",
-        UI_FONTS,
-    );
+    add_first(&mut defs, "ui", FontFamily::Proportional, "FONT", UI_FONTS);
     add_first(
         &mut defs,
         "mono",
         FontFamily::Monospace,
-        "FIGMA_LITE_MONO_FONT",
+        "MONO_FONT",
         MONO_FONTS,
     );
     ctx.set_fonts(defs);
@@ -65,7 +59,7 @@ fn add_first(
     env: &str,
     candidates: &[&str],
 ) {
-    let from_env = std::env::var(env).ok();
+    let from_env = crate::config::env_var(env).and_then(|v| v.into_string().ok());
     let paths = from_env
         .iter()
         .map(String::as_str)

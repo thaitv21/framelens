@@ -1318,25 +1318,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "figma-lite"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "directories",
- "eframe",
- "egui",
- "flate2",
- "muda",
- "objc2 0.6.5",
- "reqwest",
- "resvg",
- "rfd",
- "serde",
- "serde_json",
- "zip",
-]
-
-[[package]]
 name = "filtra"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1507,6 +1488,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "framelens"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "directories",
+ "eframe",
+ "egui",
+ "flate2",
+ "muda",
+ "objc2 0.6.5",
+ "reqwest",
+ "resvg",
+ "rfd",
+ "serde",
+ "serde_json",
+ "zip",
 ]
 
 [[package]]

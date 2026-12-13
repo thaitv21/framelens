@@ -212,7 +212,7 @@ impl Translator {
             strings.len()
         ));
         let spawned = thread::Builder::new()
-            .name("figma-lite-translate".into())
+            .name("framelens-translate".into())
             .spawn(move || {
                 run(&strings, &target, &tx, &ctx);
                 let _ = tx.send(Update::Done);
@@ -473,7 +473,7 @@ mod tests {
 
     #[test]
     fn hides_identity_translations() {
-        let dir = std::env::temp_dir().join(format!("figma-lite-tr-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("framelens-tr-{}", std::process::id()));
         let mut t = Translator::new(&dir, egui::Context::default());
         t.settings.enabled = true;
         t.map.insert("你好".into(), "Hello".into());

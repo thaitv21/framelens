@@ -83,7 +83,7 @@ impl Renderer {
         for i in 0..workers {
             let (shared, tx, ctx) = (shared.clone(), tx.clone(), ctx.clone());
             thread::Builder::new()
-                .name(format!("figma-lite-render-{i}"))
+                .name(format!("framelens-render-{i}"))
                 .spawn(move || worker(&shared, &tx, &ctx))
                 .expect("cannot start render thread");
         }

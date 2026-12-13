@@ -47,9 +47,9 @@ struct Usage {
 static USAGE_LOCK: Mutex<()> = Mutex::new(());
 
 impl Cache {
-    /// `FIGMA_LITE_CACHE_DIR` overrides the platform cache directory.
+    /// `FRAMELENS_CACHE_DIR` overrides the platform cache directory.
     pub fn open() -> Result<Self> {
-        if let Some(dir) = std::env::var_os("FIGMA_LITE_CACHE_DIR") {
+        if let Some(dir) = config::env_var("CACHE_DIR") {
             return Self::at(PathBuf::from(dir));
         }
         let root = config::dirs()
@@ -396,7 +396,7 @@ mod tests {
 
     fn temp_cache(name: &str) -> Cache {
         let dir =
-            std::env::temp_dir().join(format!("figma-lite-test-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("framelens-test-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         Cache::at(dir).unwrap()
     }

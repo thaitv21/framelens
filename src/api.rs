@@ -15,9 +15,11 @@ use crate::progress::{Progress, log};
 
 const BASE: &str = "https://api.figma.com/v1";
 
-/// API root; `FIGMA_LITE_API_BASE` points it at a mock server during development.
+/// API root; `FRAMELENS_API_BASE` points it at a mock server during development.
 fn base() -> String {
-    std::env::var("FIGMA_LITE_API_BASE").unwrap_or_else(|_| BASE.to_owned())
+    crate::config::env_var("API_BASE")
+        .and_then(|v| v.into_string().ok())
+        .unwrap_or_else(|| BASE.to_owned())
 }
 
 /// A non-success response from the Figma API.
@@ -54,7 +56,7 @@ impl Client {
     pub fn new(token: String) -> Result<Self> {
         let http = Http::builder()
             .timeout(Duration::from_secs(600))
-            .user_agent(concat!("figma-lite/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("framelens/", env!("CARGO_PKG_VERSION")))
             .build()?;
         Ok(Self { http, token })
     }

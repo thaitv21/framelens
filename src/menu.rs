@@ -132,12 +132,12 @@ mod mac {
             let cmd = |code| Some(Accelerator::new(Modifiers::META, code));
 
             let mcp = CheckMenuItem::with_id(ID_MCP, "MCP Server", true, false, None);
-            let app = Submenu::new("Figma Lite", true);
+            let app = Submenu::new("Framelens", true);
             let _ = app.append_items(&[
                 &PredefinedMenuItem::about(
                     None,
                     Some(AboutMetadata {
-                        name: Some("Figma Lite".into()),
+                        name: Some("Framelens".into()),
                         version: Some(env!("CARGO_PKG_VERSION").into()),
                         comments: Some(
                             "A lightweight, read-only Figma viewer and inspector.".into(),

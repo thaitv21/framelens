@@ -7,7 +7,47 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
 pub fn dirs() -> Option<ProjectDirs> {
+    ProjectDirs::from("dev", "framelens", "framelens")
+}
+
+/// Where the app kept its data when it was called Figma Lite.
+fn legacy_dirs() -> Option<ProjectDirs> {
     ProjectDirs::from("dev", "figma-lite", "figma-lite")
+}
+
+/// `FRAMELENS_<name>`, falling back to the old `FIGMA_LITE_<name>`.
+pub fn env_var(name: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(format!("FRAMELENS_{name}"))
+        .or_else(|| std::env::var_os(format!("FIGMA_LITE_{name}")))
+        .filter(|v| !v.is_empty())
+}
+
+/// Moves the token, settings and cache left by the app's former name
+/// (Figma Lite), so nothing has to be fetched or entered again. Does nothing
+/// once the new folders exist.
+pub fn migrate_legacy_dirs() {
+    let (Some(old), Some(new)) = (legacy_dirs(), dirs()) else {
+        return;
+    };
+    for (from, to) in [
+        (old.config_dir(), new.config_dir()),
+        (old.cache_dir(), new.cache_dir()),
+    ] {
+        move_dir(from, to);
+    }
+}
+
+fn move_dir(from: &std::path::Path, to: &std::path::Path) {
+    if from == to || !from.exists() || to.exists() {
+        return;
+    }
+    if let Some(parent) = to.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    match fs::rename(from, to) {
+        Ok(()) => eprintln!("framelens: moved {} to {}", from.display(), to.display()),
+        Err(e) => eprintln!("framelens: could not move {}: {e}", from.display()),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -150,6 +190,24 @@ pub fn save_settings(settings: &Settings) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn legacy_folder_moves_once() {
+        let base = std::env::temp_dir().join(format!("framelens-mv-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (old, new) = (base.join("old"), base.join("nested/new"));
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("token"), "t").unwrap();
+        move_dir(&old, &new);
+        assert_eq!(fs::read_to_string(new.join("token")).unwrap(), "t");
+        assert!(!old.exists());
+        // An existing new folder is never overwritten.
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("token"), "stale").unwrap();
+        move_dir(&old, &new);
+        assert_eq!(fs::read_to_string(new.join("token")).unwrap(), "t");
+        let _ = fs::remove_dir_all(base);
+    }
 
     #[test]
     fn bad_settings_fields_fall_back_one_by_one() {

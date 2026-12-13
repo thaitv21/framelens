@@ -178,7 +178,7 @@ impl Jobs {
     }
 
     /// Fetches the layers of one page of a large file, then re-opens it from cache.
-    /// Packs a cached file into a `.figlite` bundle.
+    /// Packs a cached file into a `.framelens` bundle.
     pub fn export(&mut self, cache: Cache, req: bundle::ExportRequest) {
         self.spawn("Exporting…", move |_| {
             let key = req.meta.file_key.clone();
@@ -207,7 +207,7 @@ impl Jobs {
         });
     }
 
-    /// Unpacks a `.figlite` bundle into the cache.
+    /// Unpacks a `.framelens` bundle into the cache.
     pub fn import(&mut self, cache: Cache, path: std::path::PathBuf, replace_newer: bool) {
         self.spawn("Importing…", move |_| {
             match bundle::import(&cache, &path, replace_newer) {
@@ -281,7 +281,7 @@ impl Jobs {
         };
         let tx = self.tx.clone();
         let spawned = thread::Builder::new()
-            .name("figma-lite-job".into())
+            .name("framelens-job".into())
             .stack_size(JOB_STACK)
             .spawn(move || {
                 let _guard = guard;
@@ -526,16 +526,16 @@ mod tests {
     use super::*;
 
     /// End-to-end large-file flow against `scratchpad mock/server.py`-style mock:
-    /// `FIGMA_LITE_API_BASE=http://127.0.0.1:8765/v1 cargo test -- --ignored`.
+    /// `FRAMELENS_API_BASE=http://127.0.0.1:8765/v1 cargo test -- --ignored`.
     #[test]
-    #[ignore = "needs a mock Figma server at FIGMA_LITE_API_BASE"]
+    #[ignore = "needs a mock Figma server at FRAMELENS_API_BASE"]
     fn large_file_flow_against_mock() {
         const KEY: &str = "DemoFile0000000001";
         let token = || Some("test-token".to_owned());
-        let dir = std::env::var("FIGMA_LITE_TEST_CACHE")
+        let dir = std::env::var("FRAMELENS_TEST_CACHE")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|_| {
-                std::env::temp_dir().join(format!("figma-lite-mock-{}", std::process::id()))
+                std::env::temp_dir().join(format!("framelens-mock-{}", std::process::id()))
             });
         let _ = std::fs::remove_dir_all(&dir);
         let cache = Cache::at(dir).unwrap();

@@ -1,5 +1,5 @@
 //! MCP server on localhost: AI agents (Claude Code, Cursor, …) can read the
-//! file open in Figma Lite, the current selection, node properties and CSS,
+//! file open in Framelens, the current selection, node properties and CSS,
 //! and frame renders, without any Figma API call.
 //!
 //! Transport: MCP "Streamable HTTP" at `http://127.0.0.1:<port>/mcp`, answering
@@ -60,7 +60,7 @@ impl McpServer {
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
         thread::Builder::new()
-            .name("figma-lite-mcp".into())
+            .name("framelens-mcp".into())
             .spawn(move || {
                 for conn in listener.incoming() {
                     if stop2.load(Ordering::SeqCst) {
@@ -69,7 +69,7 @@ impl McpServer {
                     let Ok(stream) = conn else { continue };
                     let (view, cache, stop) = (view.clone(), cache.clone(), stop2.clone());
                     let _ = thread::Builder::new()
-                        .name("figma-lite-mcp-conn".into())
+                        .name("framelens-mcp-conn".into())
                         .spawn(move || {
                             if let Err(e) = serve(stream, &view, &cache, &stop) {
                                 log(&format!("mcp: connection error: {e}"));
@@ -287,8 +287,8 @@ fn handle_message(msg: Value, view: &SharedView, cache: &Cache) -> Option<Value>
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "figma-lite", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Reads the Figma file open in Figma Lite (a local, read-only viewer). \
+                "serverInfo": { "name": "framelens", "version": env!("CARGO_PKG_VERSION") },
+                "instructions": "Reads the Figma file open in Framelens (a local, read-only viewer). \
                     Start with get_selection or get_current_file; node ids look like `12:34`. \
                     Tools never call the Figma API."
             }))
@@ -323,12 +323,12 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "get_current_file",
-            "description": "The file open in Figma Lite: name, version, pages (and whether their layers are loaded), current page and selection.",
+            "description": "The file open in Framelens: name, version, pages (and whether their layers are loaded), current page and selection.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "get_selection",
-            "description": "The layer selected in Figma Lite: bounds, text, CSS, auto layout, component, and its children down to `depth`.",
+            "description": "The layer selected in Framelens: bounds, text, CSS, auto layout, component, and its children down to `depth`.",
             "inputSchema": { "type": "object", "properties": {
                 "depth": { "type": "integer", "minimum": 0, "maximum": 6, "description": "Child levels to include (default 2)" },
                 "raw": { "type": "boolean", "description": "Also include every Figma property of the node (large)" }
@@ -355,7 +355,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "get_node_image",
-            "description": "PNG of a layer, cut from its frame's cached preview. Needs the page's previews rendered in Figma Lite.",
+            "description": "PNG of a layer, cut from its frame's cached preview. Needs the page's previews rendered in Framelens.",
             "inputSchema": { "type": "object", "properties": {
                 "node_id": node_id,
                 "scale": { "type": "number", "minimum": 0.25, "maximum": 4, "description": "Pixels per design pixel (default 2; capped at 2048 px per side)" }
@@ -363,7 +363,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "list_cached_files",
-            "description": "Files cached by Figma Lite (open one in the app to inspect it).",
+            "description": "Files cached by Framelens (open one in the app to inspect it).",
             "inputSchema": { "type": "object", "properties": {} }
         }
     ])
@@ -397,7 +397,7 @@ fn call_tool(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
-        .context("No file is open in Figma Lite. Open one in the app first.")?;
+        .context("No file is open in Framelens. Open one in the app first.")?;
     let doc = &*v.doc;
     let int = |k: &str, default: u64| args.get(k).and_then(Value::as_u64).unwrap_or(default);
     let flag = |k: &str| args.get(k).and_then(Value::as_bool).unwrap_or(false);
@@ -420,7 +420,7 @@ fn call_tool(
         "get_selection" => {
             let s = v
                 .selected
-                .context("Nothing is selected in Figma Lite. Click a layer first.")?;
+                .context("Nothing is selected in Framelens. Click a layer first.")?;
             text(node_json(
                 doc,
                 s,
@@ -479,7 +479,7 @@ fn call_tool(
                 Some(_) => find(doc, args)?,
                 None => v
                     .selected
-                    .context("Pass `node_id` or select a layer in Figma Lite.")?,
+                    .context("Pass `node_id` or select a layer in Framelens.")?,
             };
             let scale = args.get("scale").and_then(Value::as_f64).unwrap_or(2.0) as f32;
             let png = node_png(doc, &v.key, cache, idx, scale.clamp(0.25, 4.0))?;
@@ -631,7 +631,7 @@ fn node_png(doc: &Document, key: &str, cache: &Cache, idx: NodeIdx, scale: f32) 
     let path = cache.svg_path(key, &doc.nodes[top].id);
     let data = cache::read_file(&path).map_err(|_| {
         anyhow::anyhow!(
-            "No preview for frame \"{}\" yet: open its page in Figma Lite and click \
+            "No preview for frame \"{}\" yet: open its page in Framelens and click \
              Render previews (1 API call).",
             doc.nodes[top].name
         )
@@ -690,7 +690,7 @@ mod tests {
             page: doc.pages[0],
             doc,
         };
-        let dir = std::env::temp_dir().join(format!("figma-lite-mcp-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("framelens-mcp-{}", std::process::id()));
         (Arc::new(Mutex::new(Some(view))), Cache::at(dir).unwrap())
     }
 

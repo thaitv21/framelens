@@ -1,4 +1,4 @@
-//! Figma Lite: a lightweight, read-only Figma viewer and inspector for developers.
+//! Framelens: a lightweight, read-only Figma viewer and inspector for developers.
 
 mod api;
 mod app;
@@ -25,8 +25,10 @@ mod style;
 mod translate;
 
 fn main() -> eframe::Result {
+    // Data from the app's former name (Figma Lite) moves before anything reads it.
+    config::migrate_legacy_dirs();
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Figma Lite")
+        .with_title("Framelens")
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([800.0, 500.0]);
     // Window icon, and the Dock icon on macOS.
@@ -38,7 +40,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Figma Lite",
+        "Framelens",
         options,
         Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
     )

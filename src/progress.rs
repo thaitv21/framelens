@@ -60,7 +60,7 @@ pub fn init_log(path: PathBuf) {
 /// Appends a timestamped line to the log and echoes it to stderr. Never logs secrets.
 pub fn log(line: &str) {
     let stamp = crate::cache::now_secs();
-    eprintln!("figma-lite: {line}");
+    eprintln!("framelens: {line}");
     if let Some(path) = LOG_PATH.get()
         && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path)
     {
