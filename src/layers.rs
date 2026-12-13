@@ -1314,7 +1314,7 @@ fn text_galley(ui: &Ui, text: &str, width: f32, color: Color32) -> std::sync::Ar
     )
 }
 
-fn chevron(p: &Painter, c: Pos2, open: bool, col: Color32) {
+pub(crate) fn chevron(p: &Painter, c: Pos2, open: bool, col: Color32) {
     let pts = if open {
         vec![
             c + vec2(-3.5, -2.0),
@@ -1331,7 +1331,7 @@ fn chevron(p: &Painter, c: Pos2, open: bool, col: Color32) {
     p.add(Shape::convex_polygon(pts, col, Stroke::NONE));
 }
 
-fn check(p: &Painter, c: Pos2, col: Color32) {
+pub(crate) fn check(p: &Painter, c: Pos2, col: Color32) {
     p.add(Shape::line(
         vec![
             c + vec2(-4.0, 0.0),
@@ -1363,7 +1363,7 @@ fn dashed_square(p: &Painter, c: Pos2, half: f32, s: Stroke) {
     p.extend(Shape::dashed_line(&pts, s, 2.0, 2.0));
 }
 
-fn paint_icon(p: &Painter, c: Pos2, n: &Node, col: Color32) {
+pub(crate) fn paint_icon(p: &Painter, c: Pos2, n: &Node, col: Color32) {
     let s = Stroke::new(1.2, col);
     match n.kind.as_str() {
         "FRAME" => match n.layout {
@@ -1490,7 +1490,7 @@ fn paint_icon(p: &Painter, c: Pos2, n: &Node, col: Color32) {
     }
 }
 
-fn paint_eye_off(p: &Painter, c: Pos2, col: Color32) {
+pub(crate) fn paint_eye_off(p: &Painter, c: Pos2, col: Color32) {
     let s = Stroke::new(1.2, col);
     p.add(Shape::closed_line(
         vec![

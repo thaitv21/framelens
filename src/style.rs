@@ -7,6 +7,10 @@ pub const ACCENT: Color32 = Color32::from_rgb(0x0D, 0x99, 0xFF);
 /// Figma's component purple, and a lighter one readable on dark panels.
 pub const COMPONENT: Color32 = Color32::from_rgb(0x97, 0x47, 0xFF);
 pub const COMPONENT_DARK: Color32 = Color32::from_rgb(0xB5, 0x87, 0xFF);
+/// Auto layout padding and gaps (canvas overlay and inspector diagram).
+pub const SPACING: Color32 = Color32::from_rgb(0xE8, 0x3E, 0x8C);
+/// Hidden layers and other warnings.
+pub const WARN: Color32 = Color32::from_rgb(0xE5, 0x9E, 0x2D);
 
 pub fn component_color(v: &Visuals) -> Color32 {
     if v.dark_mode {

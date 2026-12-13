@@ -103,6 +103,24 @@ The counter in the status bar ("API calls this month") is tracked locally by thi
 The tree is virtualized and cached: only visible rows are drawn, and the row list is rebuilt only when expansion,
 the page or the loaded layers change, so pages with 100k+ layers stay smooth.
 
+## Properties panel
+
+- **Header** (always visible): icon and name (with its translation), chips for type, size and id, the path of parent
+  layers, a **HEX / RGB / HSL** switch for every colour, and buttons to copy a link to the layer in Figma and its CSS.
+- **Click any value to copy it** ("Copied" confirms; right-click for more). Sizes copy with units, colours in the
+  chosen format, padding as a CSS shorthand.
+- **Layout**: X/Y and W/H as field pairs, with Fixed / Hug / Fill sizing; rotation in degrees; constraints, min/max.
+- **Auto layout**: a diagram of padding and gap with alignment, plus direction, gap, padding and axes with their CSS.
+- **Fill / Stroke / Effects**: swatches (checkerboard under transparency), gradient preview bar with each stop and the
+  CSS angle, image fills, shadow and blur values as copyable chips; hidden paints are dimmed.
+- **Text**: a one-line font summary, size/weight and line-height/letter-spacing (also in em), mixed-style runs, and the
+  text content (and its translation) in a scrollable card.
+- **Component**: main component, variant values and typed component properties; **Variables** lists bound variables.
+- **CSS** with syntax colours, one declaration per line (click to copy one); **Raw JSON** with a line filter, drawn only
+  where visible.
+
+Bound variables show a small hexagon next to the value they control. Section folding is remembered while the app runs.
+
 ## Translation
 
 Designs are often written in the designer's language. **View > Translate Text** (or ⇧T on the canvas) shows layer

@@ -1301,6 +1301,11 @@ impl eframe::App for App {
             egui::Panel::right("inspector")
                 .resizable(true)
                 .default_size(330.0)
+                .size_range(260.0..=560.0)
+                .frame(
+                    egui::Frame::side_top_panel(ui.style())
+                        .inner_margin(egui::Margin::symmetric(0, 4)),
+                )
                 .show(ui, |ui| inspector::show(ui, file, &self.translator));
             egui::CentralPanel::no_frame().show(ui, |ui| {
                 canvas::show(
