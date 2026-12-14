@@ -323,3 +323,10 @@ cargo clippy --all-targets
 
 `FRAMELENS_API_BASE` points the client at a mock of the Figma API (e.g. `http://127.0.0.1:8765/v1`);
 `cargo test -- --ignored` then runs the large-file flow test against it.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
+
+Framelens is an independent project. It is not affiliated with, endorsed by or sponsored by Figma, Inc. "Figma" is a
+trademark of Figma, Inc., used here only to say which files the app reads.

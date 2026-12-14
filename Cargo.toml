@@ -2,6 +2,9 @@
 name = "framelens"
 version = "0.1.0"
 edition = "2024"
+description = "A lightweight, read-only Figma viewer and inspector for developers"
+license = "Apache-2.0"
+repository = "https://github.com/thaitv21/framelens"
 
 [dependencies]
 anyhow = "1.0.105"
