@@ -275,8 +275,8 @@ API calls.
 
 ## Memory
 
-Measured on a large file (one 139 MB page of layers, 49 rendered frames): about 0.5 GB footprint, down from about
-2 GB before these measures.
+Measured on a large file (one 139 MB page of layers, 52 rendered frames): about 390 MB footprint as soon as it has
+loaded, down from about 2 GB before these measures. Idle CPU is 0%, MCP server included.
 
 - Node properties are kept as compact JSON text and parsed only for the node being inspected or drawn (a small cache of
   recent ones). Parsed `serde_json::Value` trees take about ten times the memory of the JSON. The file is streamed
@@ -284,6 +284,9 @@ Measured on a large file (one 139 MB page of layers, 49 rendered frames): about 
 - Parsed SVG trees are kept in an LRU cache bounded by total SVG size (32 MB), not by count.
 - After loading and rendering bursts, freed heap is handed back to the OS (`mem::request_trim`), so Activity Monitor
   shows what is actually in use.
+- On macOS the allocator's cache of freed large blocks is turned off (`MallocLargeCache=0`, set by the app re-executing
+  itself once at startup, same pid). Otherwise the blocks freed while parsing stay in the footprint for a minute or
+  two (about 700 MB instead of 390 MB), out of reach of the trim above.
 
 Loading a 100+ MB page still peaks around 1.4 GB briefly while it is parsed.
 

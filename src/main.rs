@@ -27,6 +27,8 @@ mod svgcut;
 mod translate;
 
 fn main() -> eframe::Result {
+    // Keeps memory freed while parsing large files from lingering (macOS).
+    mem::disable_large_cache();
     // Data from the app's former name (Figma Lite) moves before anything reads it.
     config::migrate_legacy_dirs();
     let mut viewport = egui::ViewportBuilder::default()

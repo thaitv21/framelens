@@ -4,7 +4,8 @@
 //! rendered tile passes through large temporary images. The macOS allocator
 //! keeps freed regions mapped until the system is under memory pressure, so
 //! they still count toward the footprint shown in Activity Monitor.
-//! [`request_trim`] hands them back once a burst of work has settled.
+//! [`request_trim`] hands them back once a burst of work has settled, and
+//! [`disable_large_cache`] stops freed large blocks from lingering at all.
 
 use std::{
     sync::{
@@ -28,6 +29,38 @@ fn epoch() -> Instant {
 
 fn now_ms() -> u64 {
     epoch().elapsed().as_millis() as u64 + 1
+}
+
+/// Turns off the macOS allocator's cache of freed large blocks.
+///
+/// Parsing a large file frees a few hundred megabytes of large blocks. The
+/// allocator keeps them cached for reuse, out of reach of
+/// `malloc_zone_pressure_relief`, and only gives them back over the next
+/// minute or two: on a 139 MB page the footprint stays near 700 MB instead of
+/// 390 MB. The cache can only be turned off through the environment before
+/// the allocator starts, so the process re-executes itself once (same pid,
+/// same arguments) with `MallocLargeCache=0`. A value already set by the
+/// user is respected; if exec fails, the app simply runs with the cache.
+/// Call it first thing in `main`, before any thread starts.
+pub fn disable_large_cache() {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::process::CommandExt;
+        const VAR: &str = "MallocLargeCache";
+        if std::env::var_os(VAR).is_some() {
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let mut args = std::env::args_os();
+        let mut cmd = std::process::Command::new(exe);
+        if let Some(arg0) = args.next() {
+            cmd.arg0(arg0);
+        }
+        // `exec` only returns if it failed.
+        let _ = cmd.args(args).env(VAR, "0").exec();
+    }
 }
 
 /// Asks for a trim once allocation churn has settled. Cheap: call it after
