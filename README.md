@@ -303,9 +303,10 @@ the visible region at the current zoom, re-rendered ~120 ms after panning/zoomin
 
 ## App icon
 
-`assets/icon.svg` is the only source: a loupe reading the corner handle of a selected layer, in the app's blue on a
-navy rounded square. It is rendered with resvg at startup (window and Dock icon, About panel), so editing the SVG is
-enough. It is original artwork and deliberately does not use Figma's logo.
+`assets/icon.svg` is the only source: a glass lens resting on the corner of a frame and magnifying it ("frame" +
+"lens"), on a blue-to-indigo rounded square, with a solid white rim so the lens still reads at Dock and Finder sizes.
+It is rendered with resvg at startup (window and Dock icon, About panel), so editing the SVG is enough. It is original
+artwork and deliberately does not use Figma's logo.
 
 ## Development
 
