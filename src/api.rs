@@ -111,6 +111,8 @@ impl Client {
             ("svg_outline_text", "true".to_owned()),
             // Exact node bounds, so overlays line up with `absoluteBoundingBox`.
             ("use_absolute_bounds", "true".to_owned()),
+            // `data-node-id` on every element: one layer can be cut out later.
+            ("svg_include_node_id", "true".to_owned()),
         ];
         let body: Images = self
             .get(&format!("{}/images/{key}", base()), &query)?

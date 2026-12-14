@@ -1504,6 +1504,7 @@ dependencies = [
  "reqwest",
  "resvg",
  "rfd",
+ "roxmltree",
  "serde",
  "serde_json",
  "zip",

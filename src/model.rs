@@ -76,8 +76,12 @@ pub struct Document {
     pub pages: Vec<NodeIdx>,
     /// Style id -> style name.
     pub styles: HashMap<String, String>,
-    /// Component id -> component name.
+    /// Component id -> component name (a variant's name is "Prop=Value, …").
     pub components: HashMap<String, String>,
+    /// Component set id -> set name ("Button").
+    pub component_sets: HashMap<String, String>,
+    /// Component id -> its component set id, for variants.
+    pub component_set_of: HashMap<String, String>,
     /// Built from a skeleton: only pages in `loaded_pages` have their layers.
     pub partial: bool,
     pub loaded_pages: HashSet<NodeIdx>,
@@ -102,6 +106,8 @@ impl Document {
             pages: Vec::new(),
             styles: p.styles,
             components: p.components,
+            component_sets: p.component_sets,
+            component_set_of: p.component_set_of,
             partial: false,
             loaded_pages: HashSet::new(),
             props_cache: Mutex::default(),
@@ -125,6 +131,12 @@ impl Document {
     #[cfg(test)]
     pub fn from_value(value: Value) -> Result<Self> {
         Self::parse(&serde_json::to_vec(&value)?)
+    }
+
+    /// The component set ("Button") of a variant component id, if any.
+    pub fn component_set_name(&self, component_id: &str) -> Option<&str> {
+        let set = self.component_set_of.get(component_id)?;
+        self.component_sets.get(set).map(String::as_str)
     }
 
     /// The properties of a node, parsed on first use and briefly cached.
@@ -155,6 +167,8 @@ impl Document {
         let mut p = parse_file(bytes).context("invalid page JSON")?;
         self.styles.extend(p.styles.drain());
         self.components.extend(p.components.drain());
+        self.component_sets.extend(p.component_sets.drain());
+        self.component_set_of.extend(p.component_set_of.drain());
         self.props_cache
             .get_mut()
             .unwrap_or_else(|e| e.into_inner())
@@ -281,6 +295,8 @@ struct Parsed {
     last_modified: String,
     styles: HashMap<String, String>,
     components: HashMap<String, String>,
+    component_sets: HashMap<String, String>,
+    component_set_of: HashMap<String, String>,
     nodes: Vec<Node>,
     root: Option<NodeIdx>,
 }
@@ -325,6 +341,8 @@ impl<'de> Deserialize<'de> for Key<'de> {
 struct Named {
     #[serde(default)]
     name: Option<String>,
+    #[serde(default, rename = "componentSetId")]
+    set: Option<String>,
 }
 
 /// `{ id: { name, … } }` -> id -> name (the id when unnamed).
@@ -368,7 +386,17 @@ impl<'de> Visitor<'de> for FileSeed<'_> {
                     p.last_modified = map.next_value::<Option<String>>()?.unwrap_or_default();
                 }
                 "styles" => p.styles = name_map(map.next_value()?),
-                "components" => p.components = name_map(map.next_value()?),
+                "components" => {
+                    let all: Option<HashMap<String, Named>> = map.next_value()?;
+                    for (id, c) in all.unwrap_or_default() {
+                        if let Some(set) = c.set.filter(|s| !s.is_empty()) {
+                            p.component_set_of.insert(id.clone(), set);
+                        }
+                        let name = c.name.unwrap_or_else(|| id.clone());
+                        p.components.insert(id, name);
+                    }
+                }
+                "componentSets" => p.component_sets = name_map(map.next_value()?),
                 _ => {
                     map.next_value::<IgnoredAny>()?;
                 }
@@ -567,6 +595,19 @@ pub(crate) mod tests {
             d.nodes[d.by_id["1:1"]].bbox
         );
         assert_eq!(d.reference_bounds(d.by_id["1:1"]), None);
+    }
+
+    #[test]
+    fn variants_know_their_component_set() {
+        let d = Document::from_value(json!({
+            "components": { "5:1": { "name": "State=Hover", "componentSetId": "5:0" }, "6:1": { "name": "Icon" } },
+            "componentSets": { "5:0": { "name": "Button" } },
+            "document": { "id": "0:0", "type": "DOCUMENT", "children": [{ "id": "0:1", "type": "CANVAS", "children": [] }] }
+        }))
+        .unwrap();
+        assert_eq!(d.components["5:1"], "State=Hover");
+        assert_eq!(d.component_set_name("5:1"), Some("Button"));
+        assert_eq!(d.component_set_name("6:1"), None);
     }
 
     #[test]

@@ -186,8 +186,9 @@ previews they already had).
 ## MCP server
 
 Framelens serves the file it has open to AI agents (Claude Code, Cursor, …) over MCP at
-`http://127.0.0.1:3850/mcp` (Streamable HTTP, JSON responses). It never calls the Figma API: agents see what is
-cached, and the status bar shows the address (click to copy it).
+`http://127.0.0.1:3850/mcp` (Streamable HTTP, JSON responses). Agents see what is cached: the only Figma API call
+is `get_node_svg` with `allow_api: true` (one call per layer, then cached). The status bar shows the address (click to
+copy it).
 
 ```bash
 claude mcp add --transport http framelens http://127.0.0.1:3850/mcp
@@ -200,7 +201,34 @@ claude mcp add --transport http framelens http://127.0.0.1:3850/mcp
 | `get_node` | The same for any `node_id` (`12:34`, or `12-34` from a URL) |
 | `search_nodes` | Layers whose name or text contains `query`, optionally by `type` and across pages |
 | `get_node_image` | A PNG of a layer, cut from its frame's cached preview (`scale`, max 2048 px) |
+| `get_layout_tree` | A compact tree of a screen or component for writing code: auto layout, sizes, fills, radius, effects as CSS, text and fonts, components; defaults left out, hidden layers skipped, vector artwork folded into `icon` leaves. About 10× smaller than `get_node` |
+| `get_node_svg` | SVG markup of a layer (icons, illustrations) taken from the cached preview; `allow_api: true` fetches the exact vector from Figma (1 API call) and caches it |
 | `list_cached_files` | Files cached on this computer |
+
+A typical request to an agent: "implement the layer selected in Framelens as a React component" — it reads the
+structure with `get_layout_tree`, looks at `get_node_image`, and takes icons from `get_node_svg`.
+
+`get_node_svg` needs no API call when the layer can be cut out of its frame's cached SVG. Previews rendered from now on
+mark every element with its layer id, so layers are cut out exactly; older previews have no ids, so the frame is
+cropped to the layer (keeping only the elements that overlap it, which may include a background). The response says
+which one it is.
+
+The server also tells connected agents this workflow (read the tree, look at the image, take icons as SVG, reuse
+the project's components and tokens, compare), and offers it as an MCP prompt: in Claude Code, type
+`/mcp__framelens__implement_design` (optional arguments: framework, node_id, target).
+
+### Skill template for frontend repositories
+
+[`skills/implement-from-framelens/SKILL.md`](skills/implement-from-framelens/SKILL.md) is a Claude Code skill that
+encodes the same workflow plus a **Team conventions** section (framework, styling, design tokens, component library,
+icon folder, naming). Copy it into a frontend repository and fill in the TODO lines:
+
+```bash
+mkdir -p <frontend-repo>/.claude/skills && cp -r skills/implement-from-framelens <frontend-repo>/.claude/skills/
+```
+
+Agents working in that repository then follow the team's conventions whenever they build UI from Framelens. Lines
+left as TODO are inferred from the code.
 
 It listens on the loopback interface only and rejects requests whose `Origin` is not localhost, so web pages cannot
 read designs through it. Turn it off in **Framelens > MCP Server**; change the port with `mcp_port` in `settings.json`.

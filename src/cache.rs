@@ -185,6 +185,22 @@ impl Cache {
         Ok(())
     }
 
+    /// SVG of one layer fetched on request (MCP `get_node_svg`), apart from
+    /// the frame previews (and not part of bundles).
+    pub fn node_svg_path(&self, key: &str, node_id: &str) -> PathBuf {
+        self.svg_dir(key)
+            .join("nodes")
+            .join(format!("{}.svgz", file_name_for(node_id)))
+    }
+
+    pub fn write_node_svg(&self, key: &str, node_id: &str, bytes: &[u8]) -> Result<()> {
+        let path = self.node_svg_path(key, node_id);
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        atomic_write(&path, &gzip(bytes)?)
+    }
+
     pub fn svg_path(&self, key: &str, node_id: &str) -> PathBuf {
         self.svg_dir(key)
             .join(format!("{}.svgz", file_name_for(node_id)))

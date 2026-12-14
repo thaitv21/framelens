@@ -5,6 +5,7 @@ mod app;
 mod bundle;
 mod cache;
 mod canvas;
+mod codegen;
 mod config;
 mod css;
 mod figma_url;
@@ -22,6 +23,7 @@ mod progress;
 mod render;
 mod spacing;
 mod style;
+mod svgcut;
 mod translate;
 
 fn main() -> eframe::Result {

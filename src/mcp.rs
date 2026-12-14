@@ -23,11 +23,12 @@ use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
 
 use crate::{
+    api,
     cache::{self, Cache, Meta},
-    css,
+    codegen, config, css,
     model::{Document, NodeIdx},
     progress::log,
-    render,
+    render, svgcut,
 };
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -286,14 +287,22 @@ fn handle_message(msg: Value, view: &SharedView, cache: &Cache) -> Option<Value>
                 .unwrap_or(&PROTOCOL_VERSIONS[0]);
             Ok(json!({
                 "protocolVersion": version,
-                "capabilities": { "tools": {} },
+                "capabilities": { "tools": {}, "prompts": {} },
                 "serverInfo": { "name": "framelens", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Reads the Figma file open in Framelens (a local, read-only viewer). \
-                    Start with get_selection or get_current_file; node ids look like `12:34`. \
-                    Tools never call the Figma API."
+                "instructions": INSTRUCTIONS
             }))
         }
         "ping" => Ok(json!({})),
+        "prompts/list" => Ok(json!({ "prompts": prompt_definitions() })),
+        "prompts/get" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let args = params
+                .get("arguments")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            get_prompt(name, &args).map_err(|e| (-32602, e))
+        }
         "tools/list" => Ok(json!({ "tools": tool_definitions() })),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
@@ -316,6 +325,75 @@ fn handle_message(msg: Value, view: &SharedView, cache: &Cache) -> Option<Value>
         Ok(r) => json!({ "jsonrpc": "2.0", "id": id, "result": r }),
         Err((code, message)) => error_response(id, code, &message),
     })
+}
+
+/// Sent to clients on `initialize`: what the server is and how to turn a
+/// design into code with it.
+const INSTRUCTIONS: &str = "Framelens is a local, read-only viewer of Figma files; these tools read the file the \
+user has open in it (no Figma API call, except get_node_svg with allow_api). Node ids look like `12:34`; the user's \
+current selection is the default target.
+
+To implement a design as code:
+1. get_selection (or get_current_file, then search_nodes) to find the layer to build.
+2. get_layout_tree on it: the structure, auto layout (dir, gap, padding, align, sizing fill/hug/fixed), sizes, \
+colours, text and components, compactly. Call it again on a child id when it reports omitted layers.
+3. get_node_image on it to see what it must look like (needs the page's previews rendered in Framelens).
+4. get_node_svg for each `icon` leaf (and other vector artwork) instead of redrawing it; mention it when the \
+response says it is a crop rather than the exact layer.
+5. Write the code in the project's own framework and conventions: map auto layout to flex/stack layouts rather than \
+absolute positions, reuse the project's components and design tokens for matching colours, spacing and text styles, \
+and use instance component names (component.set for variants) to find existing components.
+6. Compare the result with get_node_image and fix differences.
+get_node (with raw: true) gives every Figma property of one layer when the tree is not enough. Values are in CSS pixels.";
+
+fn prompt_definitions() -> Value {
+    json!([{
+        "name": "implement_design",
+        "title": "Implement the selected design",
+        "description": "Build the layer selected in Framelens (or a given node) as code in this project, following the Framelens workflow.",
+        "arguments": [
+            { "name": "framework", "description": "Framework and styling to use, e.g. \"React + Tailwind\" (default: what the project uses)", "required": false },
+            { "name": "node_id", "description": "Layer to build (default: the selection in Framelens)", "required": false },
+            { "name": "target", "description": "File or folder to write the code to", "required": false }
+        ]
+    }])
+}
+
+fn get_prompt(name: &str, args: &Map<String, Value>) -> Result<Value, String> {
+    if name != "implement_design" {
+        return Err(format!("Unknown prompt: {name}"));
+    }
+    let arg = |k: &str| {
+        args.get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let what = arg("node_id").map_or("the layer selected in Framelens".to_owned(), |id| {
+        format!("the Framelens layer `{id}`")
+    });
+    let framework = arg("framework").map_or(
+        "the framework, styling and conventions this project already uses".to_owned(),
+        |f| format!("{f}, following this project's conventions"),
+    );
+    let target = arg("target").map_or(String::new(), |t| format!(" Put the code in `{t}`."));
+    let text = format!(
+        "Implement {what} as code using {framework}.{target}\n\n\
+         Workflow (Framelens MCP tools):\n\
+         1. get_layout_tree{node} for the structure, auto layout, sizes, colours, text and components.\n\
+         2. get_node_image{node} to see the target look.\n\
+         3. get_node_svg for each `icon` leaf; save the SVGs as icon files or components the way this project does.\n\
+         4. Before writing, look for existing components (match instance component names) and design tokens \
+         (colours, spacing, radius, text styles) in the project, and use them instead of raw values.\n\
+         5. Build layouts with flex/stack containers from the auto layout data, not absolute positions, unless a layer \
+         is marked absolute.\n\
+         6. Compare the result with the image and fix differences. List any values you had to guess.",
+        node = arg("node_id").map_or(String::new(), |id| format!(" (node_id `{id}`)")),
+    );
+    Ok(json!({
+        "description": format!("Implement {what}"),
+        "messages": [{ "role": "user", "content": { "type": "text", "text": text } }]
+    }))
 }
 
 fn tool_definitions() -> Value {
@@ -359,6 +437,24 @@ fn tool_definitions() -> Value {
             "inputSchema": { "type": "object", "properties": {
                 "node_id": node_id,
                 "scale": { "type": "number", "minimum": 0.25, "maximum": 4, "description": "Pixels per design pixel (default 2; capped at 2048 px per side)" }
+            } }
+        },
+        {
+            "name": "get_layout_tree",
+            "description": "Compact layout tree of a screen or component for writing code: structure, auto layout (dir, gap, padding, align, sizing), sizes, positions outside auto layout, fills, strokes, radius, effects as CSS, text with font and colour, component names and props. Defaults are omitted, hidden layers skipped, and vector artwork folded into `icon` leaves (get their SVG with get_node_svg). Much smaller than get_node. Defaults to the selection.",
+            "inputSchema": { "type": "object", "properties": {
+                "node_id": node_id,
+                "depth": { "type": "integer", "minimum": 0, "maximum": 12, "description": "Levels to include (default 6)" },
+                "max_nodes": { "type": "integer", "minimum": 1, "maximum": 3000, "description": "Nodes to include (default 400); the rest are counted" },
+                "include_hidden": { "type": "boolean" }
+            } }
+        },
+        {
+            "name": "get_node_svg",
+            "description": "SVG markup of a layer (icons, illustrations) to use in code. Taken from the cached frame preview without an API call: exact when the preview marks layers, otherwise a crop of the frame (may include what is behind the layer; the response says which). allow_api: true fetches the exact vector from Figma (1 API call, needs the user's token) and caches it. Defaults to the selection.",
+            "inputSchema": { "type": "object", "properties": {
+                "node_id": node_id,
+                "allow_api": { "type": "boolean", "description": "Fetch the exact SVG from Figma if the cache cannot give it (1 API call)" }
             } }
         },
         {
@@ -488,8 +584,132 @@ fn call_tool(
                 { "type": "text", "text": format!("{} ({})", doc.nodes[idx].name, doc.nodes[idx].id) }
             ]))
         }
+        "get_layout_tree" => {
+            let idx = match args.get("node_id") {
+                Some(_) => find(doc, args)?,
+                None => v
+                    .selected
+                    .context("Pass `node_id` or select a layer in Framelens.")?,
+            };
+            let opts = codegen::TreeOpts {
+                depth: int("depth", 6).min(12) as u32,
+                max_nodes: int("max_nodes", 400).clamp(1, 3000) as usize,
+                include_hidden: flag("include_hidden"),
+            };
+            // Compact JSON: this is about saving tokens.
+            let tree = codegen::layout_tree(doc, idx, &opts);
+            Ok(json!([{ "type": "text", "text": serde_json::to_string(&tree)? }]))
+        }
+        "get_node_svg" => {
+            let idx = match args.get("node_id") {
+                Some(_) => find(doc, args)?,
+                None => v
+                    .selected
+                    .context("Pass `node_id` or select a layer in Framelens.")?,
+            };
+            let (svg, note) = node_svg(doc, &v.key, cache, idx, flag("allow_api"))?;
+            if svg.len() > MAX_SVG {
+                anyhow::bail!(
+                    "The SVG is {} KB, too large to return; use get_node_image for a PNG instead.",
+                    svg.len() / 1024
+                );
+            }
+            Ok(json!([
+                { "type": "text", "text": note },
+                { "type": "text", "text": svg }
+            ]))
+        }
         _ => anyhow::bail!("Unknown tool: {name}"),
     }
+}
+
+/// SVG returned by get_node_svg, at most.
+const MAX_SVG: usize = 2 << 20;
+
+/// A layer's SVG and a note on where it came from: a previously fetched exact
+/// SVG, the layer cut out of (or cropped from) its frame preview, or with
+/// `allow_api` a fresh render from Figma.
+fn node_svg(
+    doc: &Document,
+    key: &str,
+    cache: &Cache,
+    idx: NodeIdx,
+    allow_api: bool,
+) -> Result<(String, String)> {
+    let n = &doc.nodes[idx];
+    let label = format!("{} ({})", n.name, n.id);
+    if let Ok(bytes) = cache::read_file(&cache.node_svg_path(key, &n.id)) {
+        return Ok((
+            String::from_utf8_lossy(&bytes).into_owned(),
+            format!("Exact SVG of {label} (fetched from Figma earlier)."),
+        ));
+    }
+    let crop = frame_cut(doc, key, cache, idx);
+    if let Ok(c) = &crop
+        && c.exact
+    {
+        return Ok((
+            c.svg.clone(),
+            format!("Exact SVG of {label}, from the cached preview."),
+        ));
+    }
+    if allow_api {
+        let token = config::load_token().map(|(t, _)| t).context(
+            "No Figma token in Framelens; add one with Framelens > Figma Token… or omit allow_api.",
+        )?;
+        let client = api::Client::new(token)?;
+        cache.record_api_call();
+        log(&format!("mcp: fetching SVG of {} from Figma", n.id));
+        let urls = client.svg_urls(key, std::slice::from_ref(&n.id))?;
+        let url = urls
+            .get(&n.id)
+            .cloned()
+            .flatten()
+            .context("Figma rendered nothing for this layer (it may be empty or invisible).")?;
+        let bytes = client.download(&url)?;
+        cache.write_node_svg(key, &n.id, &bytes)?;
+        return Ok((
+            String::from_utf8_lossy(&bytes).into_owned(),
+            format!("Exact SVG of {label}, fetched from Figma (1 API call) and cached."),
+        ));
+    }
+    match crop {
+        Ok(c) => Ok((
+            c.svg,
+            format!(
+                "SVG of {label} cropped from its frame preview: it may include whatever is drawn behind \
+                 the layer. Call again with allow_api: true for the exact vector (1 Figma API call, cached)."
+            ),
+        )),
+        Err(e) => Err(e.context(
+            "Call again with allow_api: true to fetch it from Figma (1 API call), or render the page's previews in Framelens.",
+        )),
+    }
+}
+
+/// The layer cut out of (or cropped from) its top-level frame's cached SVG.
+fn frame_cut(doc: &Document, key: &str, cache: &Cache, idx: NodeIdx) -> Result<svgcut::Cut> {
+    let page = doc.page_of(idx).context("node is not on a page")?;
+    let top = std::iter::once(idx)
+        .chain(doc.ancestors(idx))
+        .find(|&a| doc.nodes[a].parent == Some(page))
+        .context("node is a page")?;
+    let frame = doc.nodes[top].bbox.context("frame has no bounds")?;
+    let mut node = doc.nodes[idx].bbox.context("node has no bounds")?;
+    // Lines have no width or height: make room for their stroke.
+    let stroke = css::f(&doc.props(idx), "strokeWeight")
+        .unwrap_or(1.0)
+        .max(1.0) as f32;
+    if node.width() < stroke {
+        node = node.expand2(egui::vec2((stroke - node.width()) / 2.0, 0.0));
+    }
+    if node.height() < stroke {
+        node = node.expand2(egui::vec2(0.0, (stroke - node.height()) / 2.0));
+    }
+    let bytes = cache::read_file(&cache.svg_path(key, &doc.nodes[top].id))
+        .map_err(|_| anyhow::anyhow!("No preview for frame \"{}\" yet.", doc.nodes[top].name))?;
+    let text = std::str::from_utf8(&bytes).context("cached SVG is not UTF-8")?;
+    svgcut::cut(text, frame, node, &doc.nodes[idx].id)
 }
 
 fn find(doc: &Document, args: &Map<String, Value>) -> Result<NodeIdx> {
@@ -577,6 +797,7 @@ fn node_json(doc: &Document, idx: NodeIdx, depth: u32, raw: bool) -> Value {
         v["component"] = json!({
             "id": cid,
             "name": doc.components.get(cid).cloned().unwrap_or_default(),
+            "set": doc.component_set_name(cid),
         });
     }
     if let Some(styles) = m.get("styles").and_then(Value::as_object) {
@@ -690,7 +911,11 @@ mod tests {
             page: doc.pages[0],
             doc,
         };
-        let dir = std::env::temp_dir().join(format!("framelens-mcp-{}", std::process::id()));
+        // A cache per call: tests run in parallel and write previews.
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("framelens-mcp-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         (Arc::new(Mutex::new(Some(view))), Cache::at(dir).unwrap())
     }
 
@@ -761,6 +986,90 @@ mod tests {
         assert!(err && msg.contains("No node"));
         let (err, msg) = tool("get_node_image", json!({"node_id": "1:3"}));
         assert!(err && msg.contains("Render previews"), "{msg}");
+    }
+
+    #[test]
+    fn layout_tree_and_node_svg_tools() {
+        let (v, c) = shared();
+        let tool = |name: &str, args: Value| {
+            let r = handle_jsonrpc(
+                json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":name,"arguments":args}}),
+                &v,
+                &c,
+            )
+            .unwrap();
+            let content = r["result"]["content"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let texts: Vec<String> = content
+                .iter()
+                .filter_map(|x| x["text"].as_str().map(str::to_owned))
+                .collect();
+            (r["result"]["isError"].as_bool().unwrap_or(false), texts)
+        };
+        let (err, t) = tool("get_layout_tree", json!({"node_id": "1:1"}));
+        assert!(!err, "{t:?}");
+        let tree: Value = serde_json::from_str(&t[0]).unwrap();
+        assert_eq!(tree["root"]["id"], "1:1");
+        assert_eq!(
+            tree["root"]["children"].as_array().unwrap().len(),
+            1,
+            "hidden 1:4 skipped"
+        );
+
+        // No preview yet and no API allowed: a clear error.
+        let (err, t) = tool("get_node_svg", json!({"node_id": "1:3"}));
+        assert!(err && t[0].contains("allow_api"), "{t:?}");
+        // With the frame's preview cached: cropped to the layer.
+        c.write_svg("KEY", "1:1", br##"<svg width="400" height="800" viewBox="0 0 400 800" xmlns="http://www.w3.org/2000/svg"><rect x="20" y="20" width="50" height="50" fill="#F00"/></svg>"##)
+            .unwrap();
+        let (err, t) = tool("get_node_svg", json!({"node_id": "1:3"}));
+        assert!(!err, "{t:?}");
+        assert!(t[0].contains("cropped"), "{}", t[0]);
+        assert!(t[1].contains(r#"viewBox="20 20 50 50""#), "{}", t[1]);
+    }
+
+    #[test]
+    fn implement_prompt() {
+        let (v, c) = shared();
+        let r = call(
+            &v,
+            &c,
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+        );
+        assert!(r["result"]["capabilities"]["prompts"].is_object());
+        assert!(
+            r["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("get_layout_tree")
+        );
+        let r = call(
+            &v,
+            &c,
+            json!({"jsonrpc":"2.0","id":2,"method":"prompts/list"}),
+        );
+        assert_eq!(r["result"]["prompts"][0]["name"], "implement_design");
+        let r = call(
+            &v,
+            &c,
+            json!({"jsonrpc":"2.0","id":3,"method":"prompts/get",
+            "params":{"name":"implement_design","arguments":{"framework":"Vue 3 + UnoCSS","node_id":"12:34"}}}),
+        );
+        let text = r["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap();
+        assert!(
+            text.contains("Vue 3 + UnoCSS") && text.contains("`12:34`"),
+            "{text}"
+        );
+        let r = call(
+            &v,
+            &c,
+            json!({"jsonrpc":"2.0","id":4,"method":"prompts/get","params":{"name":"nope"}}),
+        );
+        assert_eq!(r["error"]["code"], -32602);
     }
 
     #[test]

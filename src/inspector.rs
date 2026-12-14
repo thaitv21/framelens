@@ -1453,6 +1453,15 @@ fn component_section(ui: &mut Ui, doc: &Document, m: &Map<String, Value>, cid: &
             "Main",
             Val::new(main.clone()).color(kit.c.component),
         );
+        if let Some(set) = doc.component_set_name(cid) {
+            prop_row(
+                ui,
+                kit,
+                "cset",
+                "Set",
+                Val::new(set.to_owned()).color(kit.c.component),
+            );
+        }
         prop_row(
             ui,
             kit,
