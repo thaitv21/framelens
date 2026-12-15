@@ -173,8 +173,12 @@ fn origin_allowed(origin: Option<&String>) -> bool {
         let host = o
             .trim_start_matches("http://")
             .trim_start_matches("https://");
-        let host = host.split([':', '/']).next().unwrap_or("");
-        matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+        // A bracketed IPv6 host keeps its colons: `[::1]:5173`.
+        let host = match host.strip_prefix('[') {
+            Some(rest) => rest.split(']').next().map_or("", |h| h),
+            None => host.split([':', '/']).next().unwrap_or(""),
+        };
+        matches!(host, "localhost" | "127.0.0.1" | "::1")
     })
 }
 
@@ -1077,6 +1081,8 @@ mod tests {
         assert!(origin_allowed(None));
         assert!(origin_allowed(Some(&"http://localhost:5173".into())));
         assert!(origin_allowed(Some(&"http://127.0.0.1".into())));
+        assert!(origin_allowed(Some(&"http://[::1]:5173".into())));
+        assert!(!origin_allowed(Some(&"http://[::2]:5173".into())));
         assert!(!origin_allowed(Some(&"https://evil.example".into())));
         assert!(!origin_allowed(Some(
             &"http://localhost.evil.example".into()

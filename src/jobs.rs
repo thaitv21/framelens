@@ -525,8 +525,9 @@ fn batches(ids: &[String]) -> Vec<Vec<String>> {
 mod tests {
     use super::*;
 
-    /// End-to-end large-file flow against `scratchpad mock/server.py`-style mock:
-    /// `FRAMELENS_API_BASE=http://127.0.0.1:8765/v1 cargo test -- --ignored`.
+    /// End-to-end large-file flow against a mock Figma API (not included; see
+    /// docs/development.md for what it must serve):
+    /// `FRAMELENS_API_BASE=http://127.0.0.1:8765/v1 cargo test large_file_flow -- --ignored`.
     #[test]
     #[ignore = "needs a mock Figma server at FRAMELENS_API_BASE"]
     fn large_file_flow_against_mock() {
