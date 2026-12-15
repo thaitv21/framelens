@@ -1,0 +1,77 @@
+# Builds Framelens.app (universal macOS) and publishes it to a GitHub release.
+#
+# - Pushing a tag `vX.Y.Z` (matching `version` in Cargo.toml) tests, bundles and publishes the release
+#   (creating it with generated notes, or adding the files to a release that already exists).
+# - Running it by hand (Actions → Release → Run workflow) only builds: the zip is kept as a workflow artifact.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin
+          rustup default stable
+          rustc --version
+
+      - name: Check the tag matches Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build Framelens.app
+        run: scripts/bundle-macos.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: framelens-macos
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+          if-no-files-found: error
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=(dist/*.zip dist/*.zip.sha256)
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
+          else
+            cat > notes.md <<NOTES
+          ## Download
+
+          **\`$(basename "${files[0]}")\`** below: one app for Apple silicon and Intel Macs, macOS 11 or newer.
+          Unzip it and move **Framelens.app** to Applications. The app is signed ad hoc but not notarized, so allow it
+          once in **System Settings → Privacy & Security → Open Anyway**, or run
+          \`xattr -dr com.apple.quarantine /Applications/Framelens.app\`.
+
+          SHA-256 of the zip: \`$(cut -d' ' -f1 "${files[1]}")\`
+          NOTES
+            gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag \
+              --title "Framelens ${GITHUB_REF_NAME#v}" --notes "$(cat notes.md)" --generate-notes
+          fi

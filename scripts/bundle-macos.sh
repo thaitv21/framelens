@@ -63,5 +63,6 @@ codesign --force --sign - --timestamp=none "$APP"
 codesign --verify --strict "$APP"
 
 ditto -c -k --keepParent "$APP" "$ZIP"
-shasum -a 256 "$ZIP" | tee "$ZIP.sha256"
+# The checksum names the zip alone, so `shasum -c` works next to a downloaded copy.
+(cd "$DIST" && shasum -a 256 "$(basename "$ZIP")") | tee "$ZIP.sha256"
 echo "Built $APP and $ZIP"

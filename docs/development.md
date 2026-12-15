@@ -23,11 +23,26 @@ scripts/bundle-macos.sh
 The script builds release binaries for Apple silicon and Intel, joins them with `lipo`, renders `AppIcon.icns` from
 `assets/icon.svg` (with `examples/render_icon.rs`), writes `Info.plist` (bundle id `dev.framelens.framelens`, version
 from `Cargo.toml`, macOS 11 or newer), signs the bundle ad hoc and zips it. The output is `dist/Framelens.app` and
-`dist/Framelens-<version>-macos-universal.zip` with its SHA-256 next to it; attach the zip to a GitHub release.
+`dist/Framelens-<version>-macos-universal.zip` with its SHA-256 next to it.
 
 The bundle is not notarized (that needs a paid Apple Developer ID), so users must allow it once in System Settings →
 Privacy & Security, as the README explains. A Finder launch has no terminal environment: `FIGMA_TOKEN` and the other
 variables below are not set, so the token comes from the Token window.
+
+## Releasing
+
+[`.github/workflows/release.yml`](../.github/workflows/release.yml) does the release on a macOS runner. Bump `version`
+in `Cargo.toml`, commit, then push a matching tag:
+
+```bash
+git tag -a v0.2.0 -m "Framelens 0.2.0"
+git push origin v0.2.0
+```
+
+The workflow checks that the tag matches `Cargo.toml`, runs the tests, runs `scripts/bundle-macos.sh` and publishes the
+zip and its SHA-256 to the release for that tag. It creates the release, with install notes and notes generated from
+the commits, or adds the files to a release you already drafted. Running the workflow by hand (Actions → Release → Run
+workflow) only builds, and keeps the zip as a workflow artifact for a quick check.
 
 ## Environment variables
 
