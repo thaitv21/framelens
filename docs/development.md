@@ -13,6 +13,9 @@ cargo fmt --check
 
 The code layout is described in [architecture.md](architecture.md).
 
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs the same checks (`cargo fmt --check`, clippy with
+warnings as errors, `cargo test`) on a macOS runner for every push to `master` and every pull request.
+
 ## Packaging the macOS app
 
 ```bash

@@ -6,6 +6,7 @@
 
 **A fast, read-only Figma viewer and inspector for developers.**
 
+[![CI](https://github.com/thaitv21/framelens/actions/workflows/ci.yml/badge.svg)](https://github.com/thaitv21/framelens/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust-orange?logo=rust)](https://www.rust-lang.org)
 [![Platform: macOS](https://img.shields.io/badge/platform-macOS-lightgrey?logo=apple)](#install)
