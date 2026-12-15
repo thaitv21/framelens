@@ -8,7 +8,8 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust-orange?logo=rust)](https://www.rust-lang.org)
-[![Platform: macOS](https://img.shields.io/badge/platform-macOS-lightgrey?logo=apple)](#requirements)
+[![Platform: macOS](https://img.shields.io/badge/platform-macOS-lightgrey?logo=apple)](#install)
+[![Latest release](https://img.shields.io/github/v/release/thaitv21/framelens)](https://github.com/thaitv21/framelens/releases/latest)
 [![MCP server](https://img.shields.io/badge/MCP-server-8A2BE2)](docs/mcp.md)
 
 </div>
@@ -61,38 +62,49 @@ to read outside data), so an agent can read the exact layout of the layer you se
 
 ## Getting started
 
-### Requirements
+### Install
 
-- **macOS.** Framelens is developed on macOS, which is where the native menu bar and memory tuning live. On other
-  systems the code builds an in-window toolbar instead of the menu bar, but Windows and Linux are not supported
-  platforms yet; reports and fixes are welcome.
+**Download the app (macOS 11 or newer, Apple silicon and Intel).** Get `Framelens-<version>-macos-universal.zip` from
+the [latest release](https://github.com/thaitv21/framelens/releases/latest), unzip it and move **Framelens.app** to
+Applications.
+
+The app is signed ad hoc but not notarized by Apple, so macOS blocks the first launch. Open it once, then go to
+**System Settings → Privacy & Security** and click **Open Anyway**. Alternatively, clear the download flag in a
+terminal:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Framelens.app
+```
+
+**Or build from source.** You need:
+
 - **Rust 1.95 or newer** (the crate uses the 2024 edition, and egui/eframe 0.38 require Rust 1.95). Install it with
   [rustup](https://rustup.rs).
 - **Xcode Command Line Tools** (`xcode-select --install`), for the C compiler and linker that Cargo uses on macOS.
-- **A Figma personal access token** with read access to file content (see below). Not needed to open a `.framelens`
-  bundle.
-
-There are no prebuilt binaries yet; Framelens is built from source.
-
-### Install
-
-Install the `framelens` binary with Cargo:
 
 ```bash
 cargo install --locked --git https://github.com/thaitv21/framelens
 framelens
 ```
 
-This puts a `framelens` binary in `~/.cargo/bin` (on your `PATH` after rustup). There is no `.app` bundle yet, so start
-it from a terminal.
-
-Or clone the repository and run it from there:
+This puts a `framelens` binary in `~/.cargo/bin` (on your `PATH` after rustup); start it from a terminal. Or clone the
+repository and run it from there:
 
 ```bash
 git clone https://github.com/thaitv21/framelens
 cd framelens
 cargo run --release
 ```
+
+`scripts/bundle-macos.sh` builds the same `Framelens.app` and zip as the release (see
+[docs/development.md](docs/development.md#packaging-the-macos-app)).
+
+**Platforms.** Framelens is developed on macOS, which is where the native menu bar and memory tuning live. On other
+systems the code builds an in-window toolbar instead of the menu bar, but Windows and Linux are not supported platforms
+yet; reports and fixes are welcome.
+
+You also need **a Figma personal access token** with read access to file content (see below), except to open a
+`.framelens` bundle.
 
 ### Add your Figma token
 
@@ -113,6 +125,8 @@ Paste a Figma file URL or file key in **File > Open URL…** (⌘O), or pass it 
 
 ```bash
 framelens "https://www.figma.com/design/<FILE_KEY>/<name>?node-id=1-2"
+# the downloaded app:
+/Applications/Framelens.app/Contents/MacOS/framelens "https://www.figma.com/design/<FILE_KEY>/<name>?node-id=1-2"
 # or, from a clone:
 cargo run --release -- "https://www.figma.com/design/<FILE_KEY>/<name>?node-id=1-2"
 ```

@@ -197,9 +197,9 @@ impl App {
             screenshot_to: config::env_var("SCREENSHOT").map(Into::into),
             cache,
         };
-        // `framelens <url-or-key>` opens a file on start.
         // `framelens <url-or-key>` opens a file; `framelens x.framelens` imports one.
-        if let Some(arg) = std::env::args().nth(1) {
+        // Older macOS versions pass `-psn_…` to apps started from Finder.
+        if let Some(arg) = std::env::args().nth(1).filter(|a| !a.starts_with("-psn_")) {
             app.show_token_window = false;
             if is_bundle(std::path::Path::new(&arg)) {
                 app.import(arg.into(), false);

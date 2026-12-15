@@ -13,6 +13,22 @@ cargo fmt --check
 
 The code layout is described in [architecture.md](architecture.md).
 
+## Packaging the macOS app
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin   # once
+scripts/bundle-macos.sh
+```
+
+The script builds release binaries for Apple silicon and Intel, joins them with `lipo`, renders `AppIcon.icns` from
+`assets/icon.svg` (with `examples/render_icon.rs`), writes `Info.plist` (bundle id `dev.framelens.framelens`, version
+from `Cargo.toml`, macOS 11 or newer), signs the bundle ad hoc and zips it. The output is `dist/Framelens.app` and
+`dist/Framelens-<version>-macos-universal.zip` with its SHA-256 next to it; attach the zip to a GitHub release.
+
+The bundle is not notarized (that needs a paid Apple Developer ID), so users must allow it once in System Settings →
+Privacy & Security, as the README explains. A Finder launch has no terminal environment: `FIGMA_TOKEN` and the other
+variables below are not set, so the token comes from the Token window.
+
 ## Environment variables
 
 | Variable | Effect |
